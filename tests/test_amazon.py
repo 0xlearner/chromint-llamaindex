@@ -47,13 +47,29 @@ def test_customers_say_and_aspects(us):
         assert not any(re.search(r"\d positive[\d,]+ negative", q) for q in a.quotes)
 
 
+def test_second_product():
+    p = amazon.parse_product(page("amazon_B0CCZ26B5V_us"))
+    assert (p.asin, p.brand, p.price) == ("B0CCZ26B5V", "Bose", 169.0)
+    assert (p.rating, p.rating_count) == (4.5, 23346) and sum(p.stars.values()) == 100
+    assert {a.name for a in p.aspects} >= {"Battery life", "Value for money"}
+
+
+#: A product page outside Amazon's delivery area: no buy-box price.
+NOT_DELIVERED = """<html><body>
+<span id="glow-ingress-line2">Canada</span>
+<span id="productTitle"> Example Headphones </span>
+<div id="availability">This item cannot be shipped to your selected delivery location.</div>
+<span id="acrPopover" title="4.1 out of 5 stars">4.1</span>
+<span id="acrCustomerReviewText">(1,234)</span>
+</body></html>"""
+
+
 def test_price_hidden_outside_delivery_area():
-    p = amazon.parse_product(page("amazon_B0CCZ26B5V"))
-    assert p.price is None and p.deliver_to == "Pakistan"
-    assert p.rating == 4.5 and sum(p.stars.values()) == 100 and len(p.aspects) == 8
-    md = amazon.to_markdown(p)
-    assert "Price: not shown (delivery location: Pakistan)" in md
-    assert amazon.metadata(p)["deliver_to"] == "Pakistan"
+    p = amazon.parse_product(NOT_DELIVERED, "https://www.amazon.com/dp/B000000000")
+    assert (p.asin, p.price, p.deliver_to) == ("B000000000", None, "Canada")
+    assert (p.rating, p.rating_count, p.aspects) == (4.1, 1234, [])
+    assert "Price: not shown (delivery location: Canada)" in amazon.to_markdown(p)
+    assert amazon.metadata(p)["deliver_to"] == "Canada"
 
 
 def test_site_registry(us):
