@@ -70,6 +70,21 @@ def test_price_hidden_outside_delivery_area():
     assert (p.rating, p.rating_count, p.aspects) == (4.1, 1234, [])
     assert "Price: not shown (delivery location: Canada)" in amazon.to_markdown(p)
     assert amazon.metadata(p)["deliver_to"] == "Canada"
+    assert p.stock_status == "unknown"  # can't ship here says nothing about stock
+
+
+def test_stock_and_condition(us):
+    sony = amazon.parse_product(page("amazon_B09XS7JWHH_us"), "https://www.amazon.com/dp/B09XS7JWHH")
+    assert (sony.stock_status, sony.stock_left, sony.condition) == ("in_stock", 2, "used")
+    # Bose leaves #availability empty: the Add to Cart button says it's for sale.
+    bose = amazon.parse_product(page("amazon_B0CCZ26B5V_us"), "https://www.amazon.com/dp/B0CCZ26B5V")
+    assert (bose.availability, bose.stock_status, bose.condition) == (None, "in_stock", "new")
+    meta = amazon.metadata(sony)
+    assert (meta["product_stock"], meta["product_stock_left"], meta["product_condition"]) == ("in_stock", 2, "used")
+    gone = amazon.parse_product(
+        '<span id="productTitle">X</span><div id="availability">Currently unavailable. We don\'t know when or if '
+        "this item will be back in stock.</div>", "https://www.amazon.com/dp/B000000001")  # fmt: skip
+    assert gone.stock_status == "out_of_stock"
 
 
 def test_site_registry(us):

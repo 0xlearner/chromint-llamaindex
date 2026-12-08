@@ -101,8 +101,8 @@ statement that it couldn't be read and why, rather than a hallucinated
 summary of a bot-check page.
 
 What it isn't for: anything behind a login, private data, or high-volume
-crawling. It reads public pages one at a time, as a visitor would, and it
-reports refusals instead of solving them. Check a site's terms before you
+crawling. It reads public pages at a polite pace (a couple of requests per
+site at once, spaced with jitter), and it reports refusals instead of solving them. Check a site's terms before you
 automate against it.
 
 ## How it works
@@ -152,33 +152,45 @@ automate against it.
 
 ### Rules vs the decision model
 
-`examples/judge_eval.py` takes 12 real responses fetched over plain HTTP,
-labels each by what a person sees, and judges each one both ways:
+`eval/` measures the judge on **469 real responses** fetched over plain HTTP
+from 150 hosts. Hosts are a seeded sample from Brave results for 51 everyday
+queries, plus 34 hand-picked hard cases. Each host is probed three ways so
+the set oversamples where rules break: the page Brave ranked, a made-up path
+(404s and "soft 404s" served with status 200), and `/login` (sign-in walls,
+redirects, app shells).
 
-| Page | Status | Label | Rules alone | Decider | P(content) |
-|---|---|---|---|---|---|
-| example.com | 200 | content | js_shell* | content | 0.95 |
-| Wikipedia article | 200 | content | content | content | 1.00 |
-| Amazon product | 200 | content | content | content | 1.00 |
-| Amazon product, Windows identity | 200 | captcha | captcha | captcha | 0.05 |
-| Amazon `/product-reviews/` | 200 | login wall | content* | login wall | 0.02 |
-| Walmart search | 200 | content | content | content | 1.00 |
-| Zillow search | 200 | content | content* | content | 1.00 |
-| SoundGuys review | 200 | content | content | content | 1.00 |
-| Etsy search | 403 | access denied | access denied | access denied | 0.00 |
-| camelcamelcamel | 403 | access denied | access denied | captcha | 0.00 |
-| httpbin 404 | 404 | not found | not found | not found | 0.08 |
-| SoundGuys 404 page | 404 | not found | not found | not found | 0.00 |
+Labels come from a third model (DeepSeek V4 Pro) with a written rubric and a
+richer view of each page than either judge gets; it doesn't know which probe
+made the response. They're not human labels yet: `eval/evaluate.py` writes
+every case where labeler, rules and decider disagree on the ladder's action
+(46) to `review.csv`, and corrections in `corrections.jsonl` override.
 
-\* the rules weren't sure; shown is what they'd decide with no model.
+| Judge | Ladder action right (accept / escalate / stop) | 95% CI |
+|---|---|---|
+| Rules alone | 425/469 (90.6%) | 87.6–92.9% |
+| Decision model alone | 457/469 (97.4%) | 95.6–98.5% |
+| `auto` (rules, model when unsure) | 453/469 (96.6%) | 94.5–97.9% |
 
-- **Page kind right: rules alone 10/12, the decision model 12/12.** The two
-  misses cost real work. Rules call a short page an empty app shell (an
-  unnecessary browser launch), and pass Amazon's sign-in page to the agent
-  as content.
-- In `auto` mode the rules settled 9 of 12 instantly, and the model took
-  the 3 they weren't sure of. Hosted on codiv.ai it takes 2–7 s per call, so
-  rules come first. Self-hosted on a GPU, the project reports 0.1–0.6 s.
+- **On the same responses, the model is right where the rules are wrong 34
+  times, the reverse 2 times** (exact McNemar p = 2·10⁻⁸). Page-kind accuracy
+  tells the same story: 89.6% vs 97.4%.
+- **The gap is in the hard strata.** On the pages Brave ranked, all three
+  score 99.3%. On `/login` probes, rules 80.7% vs model 95.2%; on the curated
+  cases, 76.5% vs 97.1%. Rules mostly fail by calling a sign-in page an app
+  shell (13; an unneeded browser launch) or content (9; a login form handed
+  to the agent), and by taking a soft 404 for content (15).
+- **The model's remaining misses** are mostly soft 404s: `/login` or a made-up
+  path that silently redirects to the homepage (8), which is arguably content
+  anyway. Labeler and model also split on two "Redirecting to sign in…"
+  shells.
+- **`auto` asks the model for 15% of responses** and gets 96.6%, close to
+  the model alone without its cost on the other 85%. Hosted on codiv.ai a
+  call takes 4.2 s median, so rules come first. Self-hosted on a GPU, the
+  project reports 0.1–0.6 s.
+
+Rebuild it: `eval/build_set.py` → `eval/fetch.py` → `eval/label.py` →
+`eval/evaluate.py` (the data lands in `eval/data/`, not committed: it's
+third-party HTML).
 
 ### Amazon
 
@@ -187,7 +199,7 @@ HTTP carries what a value judgement needs. `sites/amazon.py` turns about
 2 MB of HTML into about 5k characters:
 
 ```
-ASIN B09XS7JWHH | Brand: Sony | Price: $197.99 | Only 2 left in stock | 1K+ bought in past month
+ASIN B09XS7JWHH | Brand: Sony | Price: $197.99 | Stock: in_stock ("Only 2 left in stock - order soon.") | Condition: used (only used offers in the buy box) | 1K+ bought in past month
 4.2 out of 5 from 20,496 ratings
 5★ 69% · 4★ 10% · 3★ 6% · 2★ 4% · 1★ 11%
 
@@ -207,6 +219,15 @@ The buy-box price only shows when Amazon delivers to the visitor's
 location. From outside the US, the Document says "Price: not shown
 (delivery location: …)" instead of guessing.
 
+**Stock and condition.** Every source maps to one vocabulary (`stock.py`):
+`in_stock`, `out_of_stock`, `preorder`, `backorder`, `unknown`. On Amazon it
+comes from the buy box's wording, with the units left when stated
+(`product_stock_left`). Some pages leave that box empty; then a working Add
+to Cart button means `in_stock`. The Sony page above shows why condition
+matters: its "Only 2 left" sits in a *used-only* buy box, so the $197.99 is
+for a used unit (`product_condition: used`). JSON-LD pages on other sites
+give `product_stock` from their schema.org `availability`.
+
 ### Brave Search
 
 `sites/brave.py` is ported from a Rust Brave Search client. Brave's results
@@ -215,7 +236,28 @@ page is a SvelteKit app that loads its data from `/search/__data.json`
 gets a 429. That held even while Brave was showing this IP a "Verify" check
 on the HTML page. Results include Brave's own **store product data**
 (retailer URL, price, offer range, rating), so a price comparison needs no
-visit to the stores. Cloaked `/go/v1/` links resolve with one 142-byte
+visit to the stores.
+
+The Document ranks the stores in Brave's order, so you see who comes up
+first as well as who's cheapest:
+
+```
+| Store rank | Result # | Store     | Price   | Offers          | Stock      | Rating        |
+| 1          | 1        | Best Buy  | $245.99 | $245.99–$254.97 | not stated | 4.6★ (6,881)  |
+| 2          | 2, 4, 11 | Sony      | $198.00 |                 | not stated | 4.4★ (6,645)  |
+| 3          | 8        | Smartprix | $198.00 |                 | not stated | 4.2★ (108)    |
+| 4          | 15       | Costco    | $162.97 |                 | not stated |               |
+Top store: Best Buy (result #1). Cheapest: Costco at $162.97 (result #15).
+```
+
+The top-ranked store was the most expensive, and the cheapest was 15th.
+Metadata carries the same as flat fields: `store_ranking`
+("Best Buy#1 245.99; Sony#2 198.00; …"), `top_store`, `top_store_position`,
+`cheapest_store`, `cheapest_store_price`, `cheapest_store_position`;
+`SearchPage.stores()` gives it as objects. Stock shows when Brave's offer
+data includes schema.org `availability`. In the results seen so far it
+doesn't, so the column usually reads "not stated" and the store page (or
+Amazon's parser) has the answer. Cloaked `/go/v1/` links resolve with one 142-byte
 302 each. Refusals are reported and never solved.
 
 ## Findings worth knowing
@@ -280,14 +322,40 @@ async with ChromintWebReader() as reader:
 | `examples/value_agent.py "question"` | the agent, with each tool call and how each page was fetched |
 | `examples/ladder_trace.py [URL ...]` | which rung got each page, and the judge's verdict |
 | `examples/reader_demo.py [URL ...]` | the Documents and their metadata |
-| `examples/judge_eval.py` | rules vs decision model on a labeled set |
+| `examples/judge_eval.py` | rules vs decision model on 12 pages, quickly |
+| `eval/evaluate.py` | the full judge eval (see above) |
 
 For US prices: `CHROMINT_USE_PROXY=1 xvfb-run -a .venv/bin/python examples/value_agent.py "…"`.
+
+### Many URLs at once
+
+`aload_data` starts every URL at once and a `HostPool` meters them: at most
+`max_concurrency` requests in flight (8), at most `per_host` per site (2),
+and each site's requests start `host_interval` apart (0.5 s × a random
+0.5–1.5) so they don't land on a fixed beat. A 429 or 503 backs that site
+off for ~10 s. Connection errors (DNS, connect, timeouts) retry twice with
+jittered exponential backoff; a host that doesn't resolve isn't sent to the
+browser.
+
+The browser step stays one tab at a time, and one mint per site: if five
+Etsy URLs all hit a wall, the first mints a session and the other four
+wait, then replay it instead of each opening Chrome.
+
+```python
+from chromint_llamaindex.config import Settings
+settings = Settings(max_concurrency=16, per_host=3, host_interval=0.3)
+async with ChromintWebReader(settings) as reader:
+    docs = await reader.aload_data(urls)
+```
+
+On a mixed 12-URL batch that cut wall time little (7.3 s → 7.2 s: the
+slowest site sets the pace), but six Amazon pages went from 9.6 s (one at a
+time) to 5.3 s with 3 per host.
 
 Tests (offline, on saved fixtures): `.venv/bin/python -m pytest -q`.
 
 ## Scope
 
 A showcase, not a service. Out of scope on purpose: captcha solving and
-clicking through challenges, logged-in scraping, crawling, retries beyond
-the ladder, and concurrency pools.
+clicking through challenges, logged-in scraping, and crawling (no link
+following, no robots.txt handling, no persistent queue).

@@ -1,0 +1,129 @@
+import asyncio
+import time
+
+from chromint_llamaindex.config import Settings
+from chromint_llamaindex.judge import Judge, Verdict
+from chromint_llamaindex.ladder import Attempt, Fetched, FetchLadder
+from chromint_llamaindex.pool import HostPool
+
+
+class Gauge:
+    """Counts requests in flight, overall and per host."""
+
+    def __init__(self):
+        self.now, self.peak, self.per_host, self.peak_host, self.starts = 0, 0, {}, {}, {}
+
+    async def run(self, host, seconds=0.05):
+        self.starts.setdefault(host, []).append(time.monotonic())
+        self.now += 1
+        self.per_host[host] = self.per_host.get(host, 0) + 1
+        self.peak = max(self.peak, self.now)
+        self.peak_host[host] = max(self.peak_host.get(host, 0), self.per_host[host])
+        await asyncio.sleep(seconds)
+        self.now -= 1
+        self.per_host[host] -= 1
+
+
+async def test_caps_and_spacing():
+    pool = HostPool(max_concurrency=3, per_host=2, interval=0.02, rand=lambda a, b: b)
+    gauge = Gauge()
+
+    async def req(host):
+        async with pool.slot(host):
+            await gauge.run(host)
+
+    await asyncio.gather(*(req(h) for h in ["a"] * 6 + ["b"] * 6 + ["c"] * 6))
+    assert gauge.peak == 3
+    assert all(v <= 2 for v in gauge.peak_host.values())
+    for starts in gauge.starts.values():  # 0.02 × 1.5 apart at least
+        gaps = [b - a for a, b in zip(starts, starts[1:])]
+        assert min(gaps) >= 0.028
+
+
+async def test_jitter_and_backoff():
+    draws = iter([0.5, 1.5, 1.0, 2.0])
+    pool = HostPool(interval=1.0, rand=lambda a, b: next(draws), clock=lambda: 100.0)
+    await pool._pace("h")  # starts now; next start = 100 + 1.0 × 0.5
+    assert pool._next_start["h"] == 100.5
+    pool.backoff("h", seconds=10.0)  # 100 + 10 × 1.5
+    assert pool._next_start["h"] == 115.0
+
+
+class FakeResponse:
+    def __init__(self, status, body):
+        self.status, self._body, self.url = status, body, "https://shop.test/x"
+
+    def text(self):
+        return self._body
+
+    def header(self, name):
+        return "text/html"
+
+
+WALL = "<html><body><h1>Access denied</h1></body></html>"
+PAGE = "<html><body>" + "<p>Real product text here.</p>" * 200 + "</body></html>"
+
+
+class FakeClient:
+    def __init__(self, gauge):
+        self.gauge = gauge
+
+    async def get(self, url):
+        await self.gauge.run("shop.test")
+        return FakeResponse(403, WALL)
+
+
+class FakeReplay:
+    async def get(self, url):
+        return FakeResponse(200, PAGE)
+
+
+async def test_ladder_host_cap_and_single_flight_mint(tmp_path):
+    settings = Settings(judge_mode="heuristic", codiv_api_key=None, sessions_dir=tmp_path)
+    settings.per_host, settings.host_interval = 2, 0.0
+    ladder = FetchLadder(settings, Judge(settings))
+    gauge = Gauge()
+    ladder._client = FakeClient(gauge)
+    mints = []
+
+    async def fake_browser(url, host, attempts):
+        mints.append(url)
+        await asyncio.sleep(0.1)
+        (tmp_path / f"{host}.json").write_text("{}")  # the saved session
+        v = Verdict(True, "content", None, "heuristic")
+        attempts.append(Attempt("browser", 0.1, 200, v))
+        return Fetched(url, url, 200, PAGE, "text", "text/html", "browser", v, attempts)
+
+    ladder._via_browser = fake_browser
+    ladder._replay = lambda host: FakeReplay()
+    urls = [f"https://shop.test/p/{i}" for i in range(6)]
+    results = await asyncio.gather(*(ladder.fetch(u) for u in urls))
+
+    assert gauge.peak_host["shop.test"] <= 2  # HTTP requests, per-host cap
+    assert len(mints) == 1  # the others waited for that mint and replayed it
+    tiers = sorted(r.tier for r in results)
+    assert tiers == ["browser"] + ["replay"] * 5
+    assert all(r.ok for r in results)
+    await ladder.judge.aclose()
+
+
+async def test_retrying_transient_only():
+    from chromint_llamaindex.pool import retrying
+
+    calls = []
+
+    async def flaky():
+        calls.append(1)
+        if len(calls) < 3:
+            raise RuntimeError("client error (Connect): dns error: failed to lookup")
+        return "ok"
+
+    assert await retrying(flaky, base=0.001) == "ok" and len(calls) == 3
+
+    async def broken():
+        raise ValueError("not a connection problem")
+
+    import pytest
+
+    with pytest.raises(ValueError):
+        await retrying(broken, base=0.001)

@@ -24,6 +24,8 @@ from urllib.parse import parse_qs, quote_plus, urlsplit
 from chromint import ChromintError, RequestKind
 from chromint.http import Client
 
+from .. import stock
+
 ORIGIN = "https://search.brave.com"
 _TAGS = re.compile(r"<[^>]+>")
 
@@ -97,6 +99,25 @@ class Product:
     price_max: float | None
     rating: float | None
     review_count: int | None
+    #: in_stock | out_of_stock | ... when Brave's offer data says (often absent).
+    stock: str | None = None
+
+
+@dataclass
+class StoreRank:
+    """Where a store's product listing ranks for the query."""
+
+    store: str
+    host: str | None
+    #: 1-based rank among store listings, and position in all results.
+    store_rank: int
+    position: int
+    #: Every position this store holds on the page, e.g. [2, 4, 11].
+    positions: list[int]
+    price: float | None
+    currency: str | None
+    stock: str | None
+    url: str | None
 
 
 @dataclass
@@ -124,7 +145,23 @@ class SearchPage:
     discussions: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        return asdict(self) | {"stores": [asdict(x) for x in self.stores()]}
+
+    def stores(self) -> list[StoreRank]:
+        """Stores with a priced product listing, in the order Brave ranks
+        them (by each store's first appearance)."""
+        ranks: dict[str, StoreRank] = {}
+        for r in self.results:
+            p = r.product
+            if p is None or p.price is None:
+                continue
+            store = r.site or r.host or "?"
+            if store in ranks:
+                ranks[store].positions.append(r.position)
+                continue
+            ranks[store] = StoreRank(store, r.host, len(ranks) + 1, r.position, [r.position],
+                                     p.price, p.currency, p.stock, p.url or r.url)  # fmt: skip
+        return list(ranks.values())
 
 
 def _clean(text: Any) -> str:
@@ -146,6 +183,9 @@ def _product(p: dict[str, Any] | None) -> Product | None:
     rating = p.get("rating") or {}
     currency = next((o.get("priceCurrency") for o in offers if o.get("priceCurrency")), None)
     count = rating.get("reviewCount")
+    stock_value = p.get("availability") or next(
+        (o["availability"] for o in offers if o.get("availability")), None
+    )
     return Product(
         name=_clean(p.get("name")) or None,
         url=p.get("url"),
@@ -155,6 +195,7 @@ def _product(p: dict[str, Any] | None) -> Product | None:
         price_max=prices[-1] if prices else None,
         rating=_float(rating.get("ratingValue")),
         review_count=int(count) if isinstance(count, (int, float)) else None,
+        stock=stock.from_schema(stock_value),
     )
 
 
@@ -276,12 +317,15 @@ def to_markdown(page: SearchPage) -> str:
     lines = [f"# Brave Search: {page.query}"]
     if page.altered_query:
         lines.append(f"(searched for: {page.altered_query})")
-    shops = [r for r in page.results if r.product and r.product.price is not None]
-    if shops:
-        lines += ["", "## Prices from store results", "",
-                  "| Store | Price | Offers | Rating | Product |", "|---|---|---|---|---|"]  # fmt: skip
-        for r in shops:
-            p = r.product
+    stores = page.stores()
+    if stores:
+        lines += ["", "## Stores in the results (in Brave's order)", "",
+                  "| Store rank | Result # | Store | Price | Offers | Stock | Rating | Product |",
+                  "|---|---|---|---|---|---|---|---|"]  # fmt: skip
+        by_position = {r.position: r for r in page.results}
+        for st in stores:
+            p = by_position[st.position].product
+            assert p is not None
             offers = (
                 f"{_money(p.price_min, p.currency)}–{_money(p.price_max, p.currency)}"
                 if p.price_min is not None and p.price_min != p.price_max
@@ -289,10 +333,15 @@ def to_markdown(page: SearchPage) -> str:
             )
             rating = f"{p.rating}★ ({p.review_count:,})" if p.rating and p.review_count else (
                 f"{p.rating}★" if p.rating else "")  # fmt: skip
+            where = ", ".join(map(str, st.positions))
             lines.append(
-                f"| {r.site or r.host} | {_money(p.price, p.currency)} | {offers} | {rating} | "
-                f"{p.url or r.url or ''} |"
+                f"| {st.store_rank} | {where} | {st.store} | {_money(st.price, st.currency)} | {offers} | "
+                f"{st.stock or 'not stated'} | {rating} | {st.url or ''} |"
             )
+        cheapest = min(stores, key=lambda x: x.price or float("inf"))
+        lines += ["", f"Top store: {stores[0].store} (result #{stores[0].position}). "
+                      f"Cheapest: {cheapest.store} at {_money(cheapest.price, cheapest.currency)} "
+                      f"(result #{cheapest.position})."]  # fmt: skip
     lines += ["", "## Results", ""]
     for r in page.results:
         tag = f" [{r.subtype}]" if r.subtype and r.subtype != "generic" else ""

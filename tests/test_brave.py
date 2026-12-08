@@ -38,10 +38,27 @@ def test_results_and_products(page):
     assert costco.product.price == 162.97
 
 
+def test_store_ranking(page):
+    stores = page.stores()
+    assert [(s.store, s.store_rank, s.position) for s in stores] == [
+        ("Best Buy", 1, 1), ("Sony", 2, 2), ("Smartprix", 3, 8), ("Costco", 4, 15)]  # fmt: skip
+    assert stores[1].positions == [2, 4, 11]
+    assert page.to_dict()["stores"][0]["store"] == "Best Buy"
+
+
+def test_offer_stock():
+    p = brave._product({"name": "X", "price": "10", "offers": [
+        {"price": "10", "priceCurrency": "USD", "availability": "https://schema.org/OutOfStock"}]})  # fmt: skip
+    assert p.stock == "out_of_stock"
+    assert brave._product({"name": "X", "price": "10", "offers": []}).stock is None
+
+
 def test_markdown(page):
     md = brave.to_markdown(page)
-    assert "| Best Buy | $245.99 | $245.99–$254.97 | 4.6★ (6,881) |" in md
-    assert "| Costco | $162.97 |" in md
+    assert "| 1 | 1 | Best Buy | $245.99 | $245.99–$254.97 | not stated | 4.6★ (6,881) |" in md
+    assert "| 2 | 2, 4, 11 | Sony | $198.00 |" in md
+    assert "| 4 | 15 | Costco | $162.97 |" in md
+    assert "Cheapest: Costco at $162.97 (result #15)." in md
     assert "[article]" in md and len(md) < 12_000
 
 

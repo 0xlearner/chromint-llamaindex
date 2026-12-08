@@ -17,6 +17,7 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass, field
+from typing import Any
 from pathlib import Path
 from urllib.parse import unquote, urlsplit, urlunsplit
 
@@ -27,6 +28,7 @@ from chromint.mint import Minter, Replay
 from .config import Settings
 from .content import to_markdown
 from .judge import Judge, Observed, Verdict
+from .pool import HostPool, retrying
 
 log = logging.getLogger(__name__)
 
@@ -82,7 +84,12 @@ def browser_proxy(proxy: str | None) -> dict[str, str]:
 
 
 class FetchLadder:
-    def __init__(self, settings: Settings | None = None, judge: Judge | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        judge: Judge | None = None,
+        pool: HostPool | None = None,
+    ) -> None:
         self.settings = settings or Settings()
         self.judge = judge or Judge(self.settings)
         self.settings.sessions_dir.mkdir(parents=True, exist_ok=True)
@@ -91,7 +98,10 @@ class FetchLadder:
         self._minter_lock = asyncio.Lock()
         self._browser_lock = asyncio.Lock()  # one tab at a time in the one Chrome
         self._replays: dict[str, Replay] = {}
-        self._host_locks: dict[str, asyncio.Lock] = {}
+        self._replay_locks: dict[str, asyncio.Lock] = {}
+        self._mint_locks: dict[str, asyncio.Lock] = {}
+        s = self.settings
+        self.pool = pool or HostPool(s.max_concurrency, s.per_host, s.host_interval)
 
     async def __aenter__(self) -> FetchLadder:
         return self
@@ -110,41 +120,61 @@ class FetchLadder:
 
     async def fetch(self, url: str) -> Fetched:
         host = urlsplit(url).hostname or ""
-        lock = self._host_locks.setdefault(host, asyncio.Lock())
-        async with lock:  # a session replays one request at a time
-            attempts: list[Attempt] = []
-            last: Fetched | None = None
-            if self._fresh_session(host) is not None:
-                last = await self._via_replay(url, host, attempts)
-                if last is not None and (last.ok or not last.verdict.escalate):
-                    return last
-                # Walled with the session: it may be the session itself that's
-                # flagged, so drop it and try without one before a browser.
-                self._drop_session(host)
-            last = await self._via_http(url, attempts) or last
+        attempts: list[Attempt] = []
+        last: Fetched | None = None
+        replayed = False
+        if self._fresh_session(host) is not None:
+            replayed = True
+            last = await self._via_replay(url, host, attempts)
             if last is not None and (last.ok or not last.verdict.escalate):
                 return last
-            async with self._browser_lock:
+            # Walled with the session: it may be the session itself that's
+            # flagged, so drop it and try without one before a browser.
+            self._drop_session(host)
+        got = await self._via_http(url, host, attempts)
+        if got is None and attempts[-1].error and "dns error" in attempts[-1].error:
+            # The host doesn't resolve: a browser won't reach it either.
+            return self._unreached(url, last, attempts)
+        last = got or last
+        if last is not None and (last.ok or not last.verdict.escalate):
+            return last
+        # One mint per host at a time: URLs of a site that all need the
+        # browser wait for the first mint, then replay its session.
+        async with self._mint_locks.setdefault(host, asyncio.Lock()):
+            if not replayed and self._fresh_session(host) is not None:
+                got = await self._via_replay(url, host, attempts)
+                if got is not None and (got.ok or not got.verdict.escalate):
+                    return got
+            async with self._browser_lock, self.pool.slot(host):
                 browsed = await self._via_browser(url, host, attempts)
-            if browsed is not None:
-                return browsed
-            return Fetched(
-                url=url,
-                final_url=last.final_url if last else url,
-                status=last.status if last else None,
-                html=last.html if last else "",
-                markdown=last.markdown if last else "",
-                content_type=last.content_type if last else None,
-                tier=None,
-                verdict=last.verdict if last else None,
-                attempts=attempts,
-            )
+        if browsed is not None:
+            return browsed
+        return self._unreached(url, last, attempts)
 
-    async def _via_http(self, url: str, attempts: list[Attempt]) -> Fetched | None:
+    def _unreached(self, url: str, last: Fetched | None, attempts: list[Attempt]) -> Fetched:
+        return Fetched(
+            url=url,
+            final_url=last.final_url if last else url,
+            status=last.status if last else None,
+            html=last.html if last else "",
+            markdown=last.markdown if last else "",
+            content_type=last.content_type if last else None,
+            tier=None,
+            verdict=last.verdict if last else None,
+            attempts=attempts,
+        )
+
+    async def _via_http(self, url: str, host: str, attempts: list[Attempt]) -> Fetched | None:
         start = time.monotonic()
         try:
             client = await self._http_client()
-            r = await client.get(url)
+
+            async def get() -> Any:
+                async with self.pool.slot(host):
+                    return await client.get(url)
+
+            r = await retrying(get)
+            self._note_status(host, r.status)
         except ChromintError as exc:
             attempts.append(Attempt("http", time.monotonic() - start, error=_error(exc)))
             return None
@@ -153,7 +183,10 @@ class FetchLadder:
     async def _via_replay(self, url: str, host: str, attempts: list[Attempt]) -> Fetched | None:
         start = time.monotonic()
         try:
-            r = await self._replay(host).get(url)
+            # A Replay sends one request at a time.
+            async with self._replay_locks.setdefault(host, asyncio.Lock()), self.pool.slot(host):
+                r = await self._replay(host).get(url)
+            self._note_status(host, r.status)
         except (ChromintError, ValueError, OSError) as exc:
             attempts.append(Attempt("replay", time.monotonic() - start, error=_error(exc)))
             return None
@@ -227,6 +260,10 @@ class FetchLadder:
         )
 
     # ---- resources --------------------------------------------------------
+
+    def _note_status(self, host: str, status: int) -> None:
+        if status in (429, 503):
+            self.pool.backoff(host, self.settings.host_backoff)
 
     async def _http_client(self) -> Client:
         if self._client is None:

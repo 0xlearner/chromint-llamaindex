@@ -92,12 +92,14 @@ class ChromintWebReader(BaseReader):
         self,
         settings: Settings | None = None,
         *,
-        concurrency: int = 4,
+        concurrency: int | None = None,
         include_blocked: bool = True,
         ladder: FetchLadder | None = None,
     ) -> None:
         self.settings = settings or Settings()
-        self.concurrency = concurrency
+        if concurrency is not None:  # requests in flight overall; see HostPool
+            self.settings.max_concurrency = concurrency
+        self.concurrency = self.settings.max_concurrency
         self.include_blocked = include_blocked
         self._ladder = ladder
         self._brave: brave.BraveSearch | None = None
@@ -118,13 +120,14 @@ class ChromintWebReader(BaseReader):
         if self._ladder is None:
             self._ladder = FetchLadder(self.settings)
         ladder = self._ladder
-        gate = asyncio.Semaphore(self.concurrency)
 
+        # All at once: the ladder's HostPool caps requests overall and per
+        # host, and spaces each host's requests with jitter.
         async def one(url: str) -> Document:
-            async with gate:
-                if brave.is_search_url(url):  # its data API: no browser needed
+            if brave.is_search_url(url):  # its data API: no browser needed
+                async with ladder.pool.slot("search.brave.com"):
                     return await self._brave_document(url)
-                return to_document(await ladder.fetch(url))
+            return to_document(await ladder.fetch(url))
 
         docs = await asyncio.gather(*(one(u) for u in urls))
         return [d for d in docs if self.include_blocked or not d.metadata["blocked"]]
@@ -142,12 +145,23 @@ class ChromintWebReader(BaseReader):
             metadata.update(blocked=True, page_kind="access_denied", trace=f"brave:{exc}")
             text = f"Could not search Brave for {query!r}: {exc}."
         else:
-            shops = [r for r in page.results if r.product and r.product.price is not None]
+            stores = page.stores()
             metadata.update(
                 blocked=False, page_kind="content", trace="brave:__data.json",
                 search_query=query, search_country=page.country,
-                result_count=len(page.results), store_price_count=len(shops),
+                result_count=len(page.results), store_count=len(stores),
             )  # fmt: skip
+            if stores:
+                cheapest = min(stores, key=lambda x: x.price or float("inf"))
+                metadata.update(
+                    # Flat, for filters: "Best Buy#1 $245.99; Sony#2 $198.00; ..."
+                    store_ranking="; ".join(
+                        f"{x.store}#{x.position} {x.price:.2f}" for x in stores
+                    ),
+                    top_store=stores[0].store, top_store_position=stores[0].position,
+                    cheapest_store=cheapest.store, cheapest_store_price=cheapest.price,
+                    cheapest_store_position=cheapest.position,
+                )  # fmt: skip
             text = brave.to_markdown(page)
         metadata["seconds"] = round(time.monotonic() - start, 1)
         metadata["fetched_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")

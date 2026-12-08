@@ -45,6 +45,13 @@ class Settings:
     os: str = field(default_factory=lambda: _env("CHROMINT_OS", _host_os()))
     timeout: float = 30.0
     max_body: int = 8 << 20
+    #: Requests in flight at once, overall and per host.
+    max_concurrency: int = 8
+    per_host: int = 2
+    #: Seconds between request starts on one host (jittered ×0.5–1.5).
+    host_interval: float = 0.5
+    #: Seconds a host waits after a 429/503 (jittered).
+    host_backoff: float = 10.0
     #: A saved session older than this (s) is minted again.
     session_max_age: float = 30 * 60
     sessions_dir: Path = field(default_factory=lambda: Path(_env("SESSIONS_DIR", ".sessions")))

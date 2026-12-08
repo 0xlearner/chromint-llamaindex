@@ -7,6 +7,8 @@ from typing import Any
 
 from lxml import html as lxml_html
 
+from . import stock
+
 
 def json_ld(page: str) -> list[dict[str, Any]]:
     """Every JSON-LD object in the page, `@graph`s and lists flattened."""
@@ -61,7 +63,7 @@ def _number(value: Any) -> float | None:
 
 def product_facts(page: str) -> dict[str, Any]:
     """The page's main Product as flat metadata (`product_*` keys), if it
-    declares one: name, brand, price, currency, availability, rating."""
+    declares one: name, brand, price, currency, stock, rating."""
     products = [n for n in json_ld(page) if _types(n) & {"Product", "ProductGroup"}]
     if not products:
         return {}
@@ -78,8 +80,7 @@ def product_facts(page: str) -> dict[str, Any]:
             price = offer["priceSpecification"].get("price")
         facts["product_price"] = _number(price)
         facts["product_currency"] = _name(offer.get("priceCurrency"))
-        availability = _name(offer.get("availability"))
-        facts["product_availability"] = availability.rsplit("/", 1)[-1] if availability else None
+        facts["product_stock"] = stock.from_schema(_name(offer.get("availability")))
     rating = p.get("aggregateRating")
     if isinstance(rating, dict):
         facts["product_rating"] = _number(rating.get("ratingValue"))

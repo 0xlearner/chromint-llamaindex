@@ -17,6 +17,8 @@ from urllib.parse import urlsplit
 
 from lxml import html as lxml_html
 
+from .. import stock
+
 _ASIN_PATH = re.compile(r"/(?:dp|gp/product|gp/aw/d)/([A-Z0-9]{10})(?:[/?]|$)")
 _MENTIONS = re.compile(r"([\d,]+) customers mention [^,]+, ([\d,]+) positive, ([\d,]+) negative")
 _HISTOGRAM = re.compile(r"(\d+) percent of reviews have (\d) stars?")
@@ -44,7 +46,13 @@ class AmazonProduct:
     price: float | None
     currency: str | None
     list_price: float | None
+    #: Amazon's wording, e.g. "Only 2 left in stock - order soon."
     availability: str | None
+    #: in_stock | out_of_stock | preorder | backorder | unknown (see stock.py)
+    stock_status: str
+    stock_left: int | None
+    #: "used" when the only buy box is a used offer (the price is for that).
+    condition: str
     bought_past_month: str | None
     deliver_to: str | None
     rating: float | None
@@ -131,6 +139,15 @@ def parse_product(page: str, url: str = "") -> AmazonProduct | None:
         if m := _HISTOGRAM.search(label):
             stars[int(m.group(2))] = int(m.group(1))
 
+    availability = _one(root, '//*[@id="availability"]')
+    status, left = stock.from_text(availability)
+    if status is None:
+        # Some pages leave #availability empty; a working buy box means it's for sale.
+        buy = root.xpath('//*[@id="add-to-cart-button" or @id="buy-now-button"]')
+        status = "in_stock" if buy else "out_of_stock" if root.xpath(
+            '//*[@id="outOfStock" or @id="outOfStockBuyBox_feature_div"]') else "unknown"  # fmt: skip
+    used_only = bool(root.xpath('//*[@id="usedOnlyBuybox"]'))
+
     return AmazonProduct(
         asin=asin,
         title=title,
@@ -138,7 +155,10 @@ def parse_product(page: str, url: str = "") -> AmazonProduct | None:
         price=price,
         currency=currency,
         list_price=list_price,
-        availability=_one(root, '//*[@id="availability"]'),
+        availability=availability,
+        stock_status=status,
+        stock_left=left,
+        condition="used" if used_only else "new",
         bought_past_month=_one(root, '//*[contains(@id,"social-proofing-faceout-title")]'),
         deliver_to=_one(root, '//*[@id="glow-ingress-line2"]'),
         rating=rating,
@@ -203,7 +223,9 @@ def to_markdown(p: AmazonProduct, max_quotes: int = 2) -> str:
         facts.append(price)
     else:
         facts.append(f"Price: not shown (delivery location: {p.deliver_to or 'unknown'})")
-    facts += [p.availability, p.bought_past_month]
+    stock_line = f"Stock: {p.stock_status}" + (f' ("{p.availability}")' if p.availability else "")
+    facts += [stock_line, "Condition: used (only used offers in the buy box)" if p.condition == "used" else None,
+              p.bought_past_month]  # fmt: skip
     lines.append(" | ".join(f for f in facts if f))
 
     lines += ["", "## Ratings"]
@@ -243,6 +265,9 @@ def metadata(p: AmazonProduct) -> dict[str, Any]:
         "product_price": p.price,
         "product_currency": {"$": "USD"}.get(p.currency or "", p.currency),
         "product_list_price": p.list_price,
+        "product_stock": p.stock_status,
+        "product_stock_left": p.stock_left,
+        "product_condition": p.condition,
         "product_rating": p.rating,
         "product_rating_count": p.rating_count,
         # Why there's no price (Amazon hides it outside its delivery area).
