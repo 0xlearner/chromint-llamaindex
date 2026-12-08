@@ -1,0 +1,257 @@
+"""Amazon product pages (`/dp/ASIN`): price, ratings and what customers say.
+
+Full review pages need a sign-in, but the product page itself carries:
+the star rating and its histogram, Amazon's AI-generated "Customers say"
+summary, and per-aspect insights (quality, sound quality, value for money,
+...) with mention counts split positive/negative, a one-line summary and a
+few review quotes each. The buy-box price only shows when Amazon delivers to
+the visitor's location (a US exit for amazon.com).
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import asdict, dataclass, field
+from typing import Any
+from urllib.parse import urlsplit
+
+from lxml import html as lxml_html
+
+_ASIN_PATH = re.compile(r"/(?:dp|gp/product|gp/aw/d)/([A-Z0-9]{10})(?:[/?]|$)")
+_MENTIONS = re.compile(r"([\d,]+) customers mention [^,]+, ([\d,]+) positive, ([\d,]+) negative")
+_HISTOGRAM = re.compile(r"(\d+) percent of reviews have (\d) stars?")
+_QUOTE = re.compile(r'"(.+?)"\s*Read more')
+_SENTIMENTS = {"aspect-icon-positive": "positive", "aspect-icon-mixed": "mixed",
+               "aspect-icon-negative": "negative"}  # fmt: skip
+
+
+@dataclass
+class Aspect:
+    name: str
+    sentiment: str | None  # positive | mixed | negative
+    mentions: int | None
+    positive: int | None
+    negative: int | None
+    summary: str | None
+    quotes: list[str] = field(default_factory=list)
+
+
+@dataclass
+class AmazonProduct:
+    asin: str | None
+    title: str | None
+    brand: str | None
+    price: float | None
+    currency: str | None
+    list_price: float | None
+    availability: str | None
+    bought_past_month: str | None
+    deliver_to: str | None
+    rating: float | None
+    rating_count: int | None
+    #: Share of ratings per star, {5: 69, 4: 10, ...} (percent).
+    stars: dict[int, int]
+    customers_say: str | None
+    aspects: list[Aspect]
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def is_product_url(url: str) -> bool:
+    parts = urlsplit(url)
+    return (parts.hostname or "").endswith("amazon.com") and bool(_ASIN_PATH.search(parts.path))
+
+
+def _text(el: Any) -> str:
+    return " ".join(el.text_content().split()) if el is not None else ""
+
+
+def _one(root: Any, xpath: str) -> str | None:
+    for el in root.xpath(xpath):
+        text = _text(el)
+        if text:
+            return text
+    return None
+
+
+def _int(text: str | None) -> int | None:
+    digits = re.sub(r"[^\d]", "", text or "")
+    return int(digits) if digits else None
+
+
+def _money(text: str | None) -> tuple[float | None, str | None]:
+    """"$1,197.99" -> (1197.99, "$"); "PKR4,962" -> (4962.0, "PKR")."""
+    match = re.search(r"([^\d\s.,]*)\s*([\d,]+(?:\.\d+)?)", text or "")
+    if not match:
+        return None, None
+    return float(match.group(2).replace(",", "")), match.group(1) or None
+
+
+def parse_product(page: str, url: str = "") -> AmazonProduct | None:
+    """The product page's facts; None if `page` isn't an Amazon product page."""
+    try:
+        root = lxml_html.document_fromstring(page)
+    except Exception:
+        return None
+    for junk in root.xpath("//script|//style|//noscript"):
+        junk.drop_tree()
+    title = _one(root, '//*[@id="productTitle"]')
+    if title is None:
+        return None
+
+    asin = next(iter(root.xpath('//input[@id="ASIN"]/@value')), None)
+    if not asin and (m := _ASIN_PATH.search(urlsplit(url).path)):
+        asin = m.group(1)
+
+    brand = None
+    for row in root.xpath('//*[@id="productOverview_feature_div"]//tr'):
+        cells = [_text(c) for c in row.xpath("./td")]
+        if len(cells) == 2 and cells[0].lower() == "brand":
+            brand = cells[1]
+
+    price, currency = _money(_one(root, '//*[contains(@class,"priceToPay")]'))
+    list_price, _ = _money(
+        _one(
+            root,
+            '//*[@id="corePriceDisplay_desktop_feature_div"]'
+            '//*[contains(@class,"basisPrice") or @data-a-strike="true"]//*[@class="a-offscreen"]',
+        )
+    )
+    if list_price == price:
+        list_price = None
+
+    rating_text = next(iter(root.xpath('//*[@id="acrPopover"]/@title')), None) or _one(
+        root, '//*[@id="acrPopover"]'
+    )
+    rating = float(m.group(1)) if (m := re.search(r"(\d(?:\.\d)?)", rating_text or "")) else None
+
+    stars: dict[int, int] = {}
+    for label in root.xpath('//ul[@id="histogramTable"]//@aria-label'):
+        if m := _HISTOGRAM.search(label):
+            stars[int(m.group(2))] = int(m.group(1))
+
+    return AmazonProduct(
+        asin=asin,
+        title=title,
+        brand=brand,
+        price=price,
+        currency=currency,
+        list_price=list_price,
+        availability=_one(root, '//*[@id="availability"]'),
+        bought_past_month=_one(root, '//*[contains(@id,"social-proofing-faceout-title")]'),
+        deliver_to=_one(root, '//*[@id="glow-ingress-line2"]'),
+        rating=rating,
+        rating_count=_int(_one(root, '//*[@id="acrCustomerReviewText"]')),
+        stars=dict(sorted(stars.items(), reverse=True)),
+        customers_say=_one(root, '//*[@data-testid="overall-summary"]'),
+        aspects=_aspects(root),
+    )
+
+
+def _aspects(root: Any) -> list[Aspect]:
+    # The chips: name and sentiment icon, in Amazon's order.
+    sentiment: dict[str, str | None] = {}
+    for label in root.xpath('//*[@data-testid="aspect-list"]//*[@data-testid="aspect-label"]'):
+        name = re.sub(r"\s*\([\d.,]+K?\)$", "", _text(label))
+        item, icon = label.getparent(), None
+        while item is not None and icon is None:
+            icons = item.xpath('.//*[starts-with(@data-testid,"aspect-icon-")]/@data-testid')
+            icon = icons[0] if icons else None
+            item = item.getparent()
+        sentiment[name.lower()] = _SENTIMENTS.get(icon or "")
+    # The detail sheets: counts, a summary and quotes per aspect.
+    aspects = []
+    for sheet in root.xpath('//*[starts-with(@data-testid,"bottomsheet-content-")]'):
+        key = sheet.get("data-testid").removeprefix("bottomsheet-content-")
+        counts = _MENTIONS.search(_one(sheet, './/*[@data-testid="mentions-inline"]') or "")
+        mentions, positive, negative = (_int(g) for g in counts.groups()) if counts else (None,) * 3
+        summary = _one(sheet, './/*[@data-testid="aspect-summary"]')
+        # Quotes follow the summary; before it is the quoted aspect name.
+        tail = _text(sheet).split(summary, 1)[-1] if summary else _text(sheet)
+        aspects.append(
+            Aspect(
+                name=next((n for n in _names(root) if n.lower() == key), key.capitalize()),
+                sentiment=sentiment.get(key),
+                mentions=mentions,
+                positive=positive,
+                negative=negative,
+                summary=summary,
+                quotes=[q.strip(" .") for q in _QUOTE.findall(tail)],
+            )
+        )
+    return aspects
+
+
+def _names(root: Any) -> list[str]:
+    return [
+        re.sub(r"\s*\([\d.,]+K?\)$", "", _text(label))
+        for label in root.xpath('//*[@data-testid="aspect-list"]//*[@data-testid="aspect-label"]')
+    ]
+
+
+# ---- as a Document --------------------------------------------------------
+
+
+def to_markdown(p: AmazonProduct, max_quotes: int = 2) -> str:
+    lines = [f"# {p.title}", ""]
+    facts = [f"ASIN {p.asin}" if p.asin else None, f"Brand: {p.brand}" if p.brand else None]
+    if p.price is not None:
+        price = f"Price: {p.currency or ''}{p.price:,.2f}"
+        if p.list_price:
+            price += f" (list {p.currency or ''}{p.list_price:,.2f})"
+        facts.append(price)
+    else:
+        facts.append(f"Price: not shown (delivery location: {p.deliver_to or 'unknown'})")
+    facts += [p.availability, p.bought_past_month]
+    lines.append(" | ".join(f for f in facts if f))
+
+    lines += ["", "## Ratings"]
+    if p.rating is not None:
+        count = f" from {p.rating_count:,} ratings" if p.rating_count else ""
+        lines.append(f"{p.rating} out of 5{count}")
+    if p.stars:
+        lines.append(" · ".join(f"{s}★ {pct}%" for s, pct in p.stars.items()))
+
+    if p.customers_say:
+        lines += ["", "## Customers say (Amazon's AI summary of the reviews)", p.customers_say]
+
+    if p.aspects:
+        lines += ["", "## What customers mention", "",
+                  "| Aspect | Sentiment | Mentions | Positive | Negative |", "|---|---|---|---|---|"]  # fmt: skip
+        for a in p.aspects:
+            share = f" ({100 * a.positive // a.mentions}%)" if a.positive and a.mentions else ""
+            lines.append(
+                f"| {a.name} | {a.sentiment or '-'} | {a.mentions or '-'} | "
+                f"{a.positive if a.positive is not None else '-'}{share} | "
+                f"{a.negative if a.negative is not None else '-'} |"
+            )
+        for a in p.aspects:
+            lines += ["", f"### {a.name}"]
+            if a.summary:
+                lines.append(a.summary)
+            lines += [f'> "{q}"' for q in a.quotes[:max_quotes]]
+    return "\n".join(lines)
+
+
+def metadata(p: AmazonProduct) -> dict[str, Any]:
+    """Flat facts for Document metadata (vector stores want flat values)."""
+    m: dict[str, Any] = {
+        "amazon_asin": p.asin,
+        "product_name": p.title,
+        "product_brand": p.brand,
+        "product_price": p.price,
+        "product_currency": {"$": "USD"}.get(p.currency or "", p.currency),
+        "product_list_price": p.list_price,
+        "product_rating": p.rating,
+        "product_rating_count": p.rating_count,
+        # Why there's no price (Amazon hides it outside its delivery area).
+        "deliver_to": p.deliver_to if p.price is None else None,
+    }
+    for star, pct in p.stars.items():
+        m[f"stars_{star}_pct"] = pct
+    for kind in ("positive", "mixed", "negative"):
+        names = [a.name for a in p.aspects if a.sentiment == kind]
+        if names:
+            m[f"aspects_{kind}"] = ", ".join(names)
+    return {k: v for k, v in m.items() if v is not None}

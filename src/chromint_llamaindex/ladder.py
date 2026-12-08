@@ -1,0 +1,305 @@
+"""The fetch ladder: HTTP first, a saved session's replay, a browser mint last.
+
+Each URL climbs at most once per rung:
+
+    saved session for the host? ── replay ── ok ───────────────► done
+                                   walled: drop the session (it can be what's flagged)
+    HTTP ── ok ────────────────────────────────────────────────► done
+    judged in the way, and a browser could help ── mint (Chrome) ► done
+                                                      (session saved for the host)
+
+Rungs that end in a page a browser can't fix (login wall, 404) stop there.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import unquote, urlsplit, urlunsplit
+
+from chromint import ChromintError, MintedSession
+from chromint.http import Client
+from chromint.mint import Minter, Replay
+
+from .config import Settings
+from .content import to_markdown
+from .judge import Judge, Observed, Verdict
+
+log = logging.getLogger(__name__)
+
+
+@dataclass
+class Attempt:
+    tier: str  # "http" | "replay" | "browser"
+    seconds: float
+    status: int | None = None
+    verdict: Verdict | None = None
+    error: str | None = None
+
+    def label(self) -> str:
+        if self.error:
+            return f"{self.tier}:error"
+        v = self.verdict
+        p = f"({v.p_content:.2f})" if v and v.p_content is not None else ""
+        return f"{self.tier}:{v.page_kind if v else '?'}{p}"
+
+
+@dataclass
+class Fetched:
+    url: str
+    final_url: str
+    status: int | None
+    html: str
+    markdown: str
+    content_type: str | None
+    tier: str | None  # the rung that got the page; None when nothing did
+    verdict: Verdict | None
+    attempts: list[Attempt] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return self.verdict is not None and self.verdict.ok
+
+    def trace(self) -> str:
+        return " → ".join(a.label() for a in self.attempts)
+
+
+def browser_proxy(proxy: str | None) -> dict[str, str]:
+    """Chrome takes the proxy server and its credentials separately."""
+    if not proxy:
+        return {}
+    parts = urlsplit(proxy)
+    host = parts.hostname or ""
+    netloc = f"{host}:{parts.port}" if parts.port else host
+    options = {"proxy": urlunsplit((parts.scheme, netloc, "", "", ""))}
+    if parts.username:
+        options["proxy_username"] = unquote(parts.username)
+        options["proxy_password"] = unquote(parts.password or "")
+    return options
+
+
+class FetchLadder:
+    def __init__(self, settings: Settings | None = None, judge: Judge | None = None) -> None:
+        self.settings = settings or Settings()
+        self.judge = judge or Judge(self.settings)
+        self.settings.sessions_dir.mkdir(parents=True, exist_ok=True)
+        self._client: Client | None = None
+        self._minter: Minter | None = None
+        self._minter_lock = asyncio.Lock()
+        self._browser_lock = asyncio.Lock()  # one tab at a time in the one Chrome
+        self._replays: dict[str, Replay] = {}
+        self._host_locks: dict[str, asyncio.Lock] = {}
+
+    async def __aenter__(self) -> FetchLadder:
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self.aclose()
+
+    async def aclose(self) -> None:
+        self._replays.clear()  # chromint clients close when collected
+        self._client = None
+        if self._minter is not None:
+            await self._minter.close()
+        await self.judge.aclose()
+
+    # ---- the ladder -------------------------------------------------------
+
+    async def fetch(self, url: str) -> Fetched:
+        host = urlsplit(url).hostname or ""
+        lock = self._host_locks.setdefault(host, asyncio.Lock())
+        async with lock:  # a session replays one request at a time
+            attempts: list[Attempt] = []
+            last: Fetched | None = None
+            if self._fresh_session(host) is not None:
+                last = await self._via_replay(url, host, attempts)
+                if last is not None and (last.ok or not last.verdict.escalate):
+                    return last
+                # Walled with the session: it may be the session itself that's
+                # flagged, so drop it and try without one before a browser.
+                self._drop_session(host)
+            last = await self._via_http(url, attempts) or last
+            if last is not None and (last.ok or not last.verdict.escalate):
+                return last
+            async with self._browser_lock:
+                browsed = await self._via_browser(url, host, attempts)
+            if browsed is not None:
+                return browsed
+            return Fetched(
+                url=url,
+                final_url=last.final_url if last else url,
+                status=last.status if last else None,
+                html=last.html if last else "",
+                markdown=last.markdown if last else "",
+                content_type=last.content_type if last else None,
+                tier=None,
+                verdict=last.verdict if last else None,
+                attempts=attempts,
+            )
+
+    async def _via_http(self, url: str, attempts: list[Attempt]) -> Fetched | None:
+        start = time.monotonic()
+        try:
+            client = await self._http_client()
+            r = await client.get(url)
+        except ChromintError as exc:
+            attempts.append(Attempt("http", time.monotonic() - start, error=_error(exc)))
+            return None
+        return await self._judged("http", url, r.status, r.url, r.text(), r.header("content-type"), start, attempts)
+
+    async def _via_replay(self, url: str, host: str, attempts: list[Attempt]) -> Fetched | None:
+        start = time.monotonic()
+        try:
+            r = await self._replay(host).get(url)
+        except (ChromintError, ValueError, OSError) as exc:
+            attempts.append(Attempt("replay", time.monotonic() - start, error=_error(exc)))
+            return None
+        return await self._judged("replay", url, r.status, r.url, r.text(), r.header("content-type"), start, attempts)
+
+    async def _via_browser(self, url: str, host: str, attempts: list[Attempt]) -> Fetched | None:
+        start = time.monotonic()
+        try:
+            minter = await self._get_minter()
+            # A first visit from a fresh IP often lands on a challenge whose
+            # scripts set the cookies that let the next visit through. A reload
+            # of the same tab doesn't; a new tab in the same browser does.
+            for visit in range(2):
+                if visit:
+                    await run.finish(host)  # closes the challenged tab
+                run = await minter.open(url)
+                page = run.page
+                try:
+                    await page.wait_for_network_idle(idle_ms=1_000, timeout_ms=15_000)
+                except ChromintError:
+                    pass  # a page that never goes quiet is still a page
+                html = await page.content()
+                final_url = await page.url()
+                # The browser shows no status; a rendered page counts as 200.
+                fetched = await self._judged(
+                    "browser", url, 200, final_url, html, "text/html", start, attempts
+                )
+                if fetched.verdict.page_kind == "captcha_or_challenge":
+                    # Checks like Cloudflare's often pass by themselves and
+                    # then redirect: give the page time to change.
+                    changed = await _await_change(page, html)
+                    if changed is not None:
+                        html, final_url = changed
+                        fetched = await self._judged(
+                            "browser", url, 200, final_url, html, "text/html", start, attempts
+                        )
+                if fetched.ok or fetched.verdict.page_kind != "captcha_or_challenge":
+                    break
+            session = await run.finish(host)
+        except ChromintError as exc:
+            attempts.append(Attempt("browser", time.monotonic() - start, error=_error(exc)))
+            return None
+        if fetched.ok:
+            self._save_session(host, session)
+        return fetched
+
+    async def _judged(
+        self,
+        tier: str,
+        url: str,
+        status: int,
+        final_url: str,
+        text: str,
+        content_type: str | None,
+        start: float,
+        attempts: list[Attempt],
+    ) -> Fetched:
+        markdown = await asyncio.to_thread(to_markdown, text, content_type, final_url)
+        verdict = await self.judge.assess(Observed(status, final_url, text, markdown, content_type))
+        attempts.append(Attempt(tier, time.monotonic() - start, status, verdict))
+        return Fetched(
+            url=url,
+            final_url=final_url,
+            status=status,
+            html=text,
+            markdown=markdown,
+            content_type=content_type,
+            tier=tier if verdict.ok else None,
+            verdict=verdict,
+            attempts=attempts,
+        )
+
+    # ---- resources --------------------------------------------------------
+
+    async def _http_client(self) -> Client:
+        if self._client is None:
+            s = self.settings
+            self._client = Client(
+                chrome=s.chrome, os=s.os, proxy=s.proxy, timeout=s.timeout,
+                public_only=True, max_body=s.max_body,
+            )  # fmt: skip
+        return self._client
+
+    async def _get_minter(self) -> Minter:
+        async with self._minter_lock:
+            if self._minter is None:
+                self._minter = await Minter.launch(
+                    vendors=[], settle=3.0, **browser_proxy(self.settings.browser_proxy)
+                )
+            return self._minter
+
+    def _replay(self, host: str) -> Replay:
+        if host not in self._replays:
+            session = MintedSession.load(self._session_path(host))
+            s = self.settings
+            self._replays[host] = Replay(
+                session, proxy=s.proxy, timeout=s.timeout, public_only=True, max_body=s.max_body
+            )
+        return self._replays[host]
+
+    # ---- sessions on disk -------------------------------------------------
+
+    def _session_path(self, host: str) -> Path:
+        return self.settings.sessions_dir / f"{host}.json"
+
+    def _fresh_session(self, host: str) -> Path | None:
+        path = self._session_path(host)
+        if not path.exists():
+            return None
+        if time.time() - path.stat().st_mtime > self.settings.session_max_age:
+            self._drop_session(host)
+            return None
+        return path
+
+    def _save_session(self, host: str, session: MintedSession) -> None:
+        path = self._session_path(host)
+        session.save(path)
+        path.chmod(0o600)  # cookies are bearer credentials
+        self._replays.pop(host, None)
+
+    def _drop_session(self, host: str) -> None:
+        self._replays.pop(host, None)
+        self._session_path(host).unlink(missing_ok=True)
+
+
+async def _await_change(page, html: str, timeout: float = 15.0) -> tuple[str, str] | None:
+    """The page's (html, url) once it's no longer `html` and has settled, or
+    None if it didn't change within `timeout` seconds."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        await asyncio.sleep(1.5)
+        try:
+            current = await page.content()
+        except ChromintError:
+            continue  # mid-navigation
+        if current != html:
+            try:
+                await page.wait_for_network_idle(idle_ms=1_000, timeout_ms=8_000)
+            except ChromintError:
+                pass
+            try:
+                return await page.content(), await page.url()
+            except ChromintError:
+                return current, await page.url()
+    return None
+
+
+def _error(exc: BaseException) -> str:
+    return f"{type(exc).__name__}: {str(exc)[:200]}"
