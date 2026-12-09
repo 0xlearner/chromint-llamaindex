@@ -334,6 +334,13 @@ visits left, it then loads the page in the browser:
     page.
 - **Not through the proxy.** Over the US proxy, Target's page renders but
   its price service never answers.
+- **"Browse as a guest."** Costco Same-Day sends a new visitor to a landing
+  page: "Sign in via Costco.com" or "Browse as a guest".
+  - The browser picks guest, the choice a visitor without an account
+    makes, and goes back to the product page.
+  - A "Browse / Continue / Shop as guest" button is the only thing it
+    clicks; sign-ins and captchas stay out of scope.
+  - Its saved session then lets later visits skip the landing page.
 
 **Reviews.** Ratings and review lines come with each store's product page:
 - **Star breakdowns** ("5★ 73% · 4★ 15% …") are read by the grounded
@@ -685,7 +692,8 @@ completes it.
   not overrule an edition word.
 - [x] **Prices filled in by JavaScript.** A product page with no price is
   rendered in the browser, scrolled, and awaited for up to 10 s for a
-  price; one browser visit is held back for this. Target ($99.99) and
+  price; one browser visit is held back for this. A "Browse as a guest"
+  landing page (Costco Same-Day) is passed as a guest. Target ($99.99) and
   Costco Same-Day ($56.72) read live from a residential IP; Target's price
   service doesn't answer over the proxy.
 - [ ] **Recipes learn more fields**: stock, condition, shipping, specs.

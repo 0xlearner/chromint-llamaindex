@@ -149,3 +149,33 @@ async def test_browser_reserve_kept_for_render(tmp_path):
     rendered = await ladder.render("https://shop.test/js-price")  # may
     assert rendered.ok and browsed == ["https://shop.test/js-price"] and ladder.browser_budget == 0
     await ladder.judge.aclose()
+
+
+async def test_guest_gate():
+    from chromint_llamaindex.ladder import _pass_guest_gate
+
+    class Page:
+        def __init__(self, text):
+            self._text, self._url, self.clicked, self.went = text, "https://shop.test/?next=%2Fp%2F1", [], []
+
+        async def text(self):
+            return self._text
+
+        async def click_by_text(self, t):
+            self.clicked.append(t)
+
+        async def wait_for_network_idle(self, **kw):
+            pass
+
+        async def url(self):
+            return self._url
+
+        async def goto(self, u):
+            self.went.append(u)
+            self._url = u
+
+    gate = Page("Same-Day requires a membership. Sign in via Shop.test  Browse as a guest")
+    assert await _pass_guest_gate(gate, "https://shop.test/p/1")
+    assert gate.clicked == ["Browse as a guest"] and gate.went == ["https://shop.test/p/1"]
+    plain = Page("Acme X200 Blender $64.99 Add to cart. Sign in for offers")
+    assert not await _pass_guest_gate(plain, "https://shop.test/p/1") and plain.clicked == []

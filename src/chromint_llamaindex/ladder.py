@@ -234,6 +234,7 @@ class FetchLadder:
                     await page.wait_for_network_idle(idle_ms=1_000, timeout_ms=15_000)
                 except ChromintError:
                     pass  # a page that never goes quiet is still a page
+                await _pass_guest_gate(page, url)
                 if until is not None:
                     await _await_text(page, until, wait)
                 html = await page.content()
@@ -342,6 +343,34 @@ class FetchLadder:
     def _drop_session(self, host: str) -> None:
         self._replays.pop(host, None)
         self._session_path(host).unlink(missing_ok=True)
+
+
+#: A store's "sign in or browse as a guest" choice: the guest option is
+#: what a visitor without an account clicks. Not a sign-in, not a captcha.
+GUEST = re.compile(r"\b(?:browse|continue|shop|proceed) as (?:a )?guest\b", re.I)
+
+
+async def _pass_guest_gate(page: Any, url: str) -> bool:
+    """Click "Browse as a guest" if the page asks, then come back to `url`
+    if the site left us on its landing page."""
+    try:
+        m = GUEST.search(await page.text())
+        if m is None:
+            return False
+        await page.click_by_text(m.group(0))
+        try:
+            await page.wait_for_network_idle(idle_ms=1_000, timeout_ms=10_000)
+        except ChromintError:
+            pass
+        if urlsplit(await page.url()).path != urlsplit(url).path:
+            await page.goto(url)
+            try:
+                await page.wait_for_network_idle(idle_ms=1_000, timeout_ms=15_000)
+            except ChromintError:
+                pass
+        return True
+    except ChromintError:
+        return False
 
 
 async def _await_text(page: Any, pattern: re.Pattern[str], timeout: float) -> bool:
