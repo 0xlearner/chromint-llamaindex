@@ -322,7 +322,10 @@ results, structured data alone gave a price on 46.
 
 **Where you search from matters.** Brave localizes results to the IP even
 with a US country cookie, and Amazon hides its price outside its delivery
-area. For US prices, run with the US proxy (`CHROMINT_USE_PROXY=1`).
+area. A run is for one country (`country="us"` by default). Stores for
+other countries are skipped by their URL before a visit, or by their
+currency after one. For US prices, run with the US proxy
+(`CHROMINT_USE_PROXY=1`).
 
 ### Extraction and matching eval
 
@@ -558,9 +561,12 @@ completes it.
   matching (10 wrong products let through → 0). Labels are model-made
   with quotes; 7 disagreements wait in `eval/data/products_review.csv`
   for a person.
-- [ ] **One country per run.** Keep stores whose currency or country
-  doesn't match the run's country out of the comparison, instead of
-  spending budget on them.
+- [x] **One country per run.** `Comparison(country="us")` (default; also
+  `examples/compare.py --country`). Stores whose URL names another country
+  (".pk", ".co.uk", "/za/", "/en-gb/") are skipped before any visit; a
+  store priced in another currency is left out after reading. From the
+  home IP, a Nintendo Switch OLED run skipped 8 Pakistani stores unvisited
+  and dropped 4 more priced in PKR, so the budget went to US stores.
 - [ ] **Variant matching: size and colour.** Read each offer's colour and
   size (and storage/capacity); match the variant the user named, or the
   cheapest new one when none is named; follow the link to the right

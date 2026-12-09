@@ -71,6 +71,33 @@ NO_FOLLOW = re.compile(r"login|signin|sign-in|sign_in|register|account|/cart|che
 PRODUCT_PATH = re.compile(r"/(dp|gp/product|ip|p|product|products|item|itm|shop/p|sku)/|\.p\?|/\d{6,}(\.html?)?$", re.I)
 
 
+# ---- country ----------------------------------------------------------------
+
+#: Countries a run can be for, with their currency.
+CURRENCY = {
+    "us": "USD", "ca": "CAD", "gb": "GBP", "ie": "EUR", "de": "EUR", "fr": "EUR", "it": "EUR",
+    "es": "EUR", "nl": "EUR", "in": "INR", "pk": "PKR", "au": "AUD", "nz": "NZD", "ae": "AED",
+    "za": "ZAR", "jp": "JPY", "sg": "SGD", "mx": "MXN", "br": "BRL",
+}  # fmt: skip
+
+
+def country_of_url(url: str) -> str | None:
+    """The country a store URL is for, when the URL says: a country domain
+    (".pk", ".co.uk") or a locale path ("/za/", "/en-gb/"). None for ".com"
+    and the like."""
+    parts = urlsplit(url)
+    tld = (parts.hostname or "").rsplit(".", 1)[-1]
+    tld = "gb" if tld == "uk" else tld
+    if tld in CURRENCY:
+        return tld
+    first = parts.path.strip("/").split("/")[0].lower()
+    if m := re.fullmatch(r"(?:[a-z]{2}[-_])?([a-z]{2})", first):
+        code = "gb" if m.group(1) == "uk" else m.group(1)
+        if code in CURRENCY and (len(first) > 2 or code != "us"):  # "/en-us/" or "/za/"
+            return code
+    return None
+
+
 # ---- identity -------------------------------------------------------------
 
 
@@ -189,6 +216,7 @@ class Result:
     skipped: list[tuple[str, str]] = field(default_factory=list)
     used: dict[str, Any] = field(default_factory=dict)
     proposals: list[str] = field(default_factory=list)
+    country: str = "us"
 
     def offers(self) -> list[StoreRow]:
         """Rows that are the product, with a price."""
@@ -214,7 +242,8 @@ class Result:
         ident = self.identity
         known = [f"brand {ident.brand}" if ident.brand else "", f"GTIN {ident.gtin}" if ident.gtin else "",
                  f"MPN {ident.mpn}" if ident.mpn else "", "model " + ", ".join(sorted(ident.models)) if ident.models else ""]  # fmt: skip
-        lines.append("Matched on: " + (", ".join(k for k in known if k) or "the name only"))
+        lines.append(f"Stores for: {self.country.upper()} ({CURRENCY.get(self.country, '?')}). "
+                     "Matched on: " + (", ".join(k for k in known if k) or "the name only"))
         lines += ["", "| Store | Brave # | Match | Price | Condition | Stock | Rating | Seller | Read from | Page |",
                   "|---|---|---|---|---|---|---|---|---|---|"]  # fmt: skip
         order = {"exact": 0, "likely": 1, "unsure": 2, "different": 3}
@@ -290,7 +319,11 @@ class Comparison:
         ladder: FetchLadder | None = None,
         use_model: bool = True,
         save_samples: bool = True,
+        country: str = "us",
     ) -> None:
+        if country not in CURRENCY:
+            raise ValueError(f"unknown country {country!r}; one of {', '.join(CURRENCY)}")
+        self.country = country
         self.settings = settings or Settings()
         self.budget = budget or Budget()
         self.ladder = ladder or FetchLadder(self.settings)
@@ -358,7 +391,7 @@ class Comparison:
             ref, ref_row = await self._reference(product, llm)
             query = _search_name(product, ref)
             ident = Identity.from_product(query, ref)
-            result = Result(query, ident)
+            result = Result(query, ident, country=self.country)
             if ref_row is not None:
                 ref_row.match, ref_row.why = "exact", "the product you gave"
                 result.rows.append(ref_row)
@@ -408,7 +441,7 @@ class Comparison:
         return row.product, row
 
     async def _discover(self, query: str, result: Result) -> list[StoreRow]:
-        search = brave.BraveSearch(proxy=self.settings.proxy, os=self.settings.os)
+        search = brave.BraveSearch(country=self.country, proxy=self.settings.proxy, os=self.settings.os)
         by_host: dict[str, StoreRow] = {}
         for q in (query, f"{query} price"):
             try:
@@ -419,6 +452,12 @@ class Comparison:
             for r in page.results:
                 host = r.host or urlsplit(r.url or "").hostname or ""
                 if not r.url or not host or NOT_STORES.search(host) or r.subtype in ("article", "faq", "video"):
+                    continue
+                elsewhere = country_of_url(r.url)
+                if elsewhere not in (None, self.country):
+                    name = r.site or _store_name(host)
+                    if all(s != name for s, _ in result.skipped):
+                        result.skipped.append((name, f"a store for another country ({elsewhere.upper()})"))
                     continue
                 if host not in by_host:
                     row = StoreRow(r.site or _store_name(host), host, r.position, r.url)
@@ -450,11 +489,15 @@ class Comparison:
             if notes.get("stale_recipe"):
                 row.note = f"recipe stale (missed {', '.join(notes['stale_recipe'])})"
             row.url, row.page_type = f.final_url, page_type
-            if page_type == "product" and product is not None and product.price is None and product.stock is None:
+            if page_type == "product" and product is not None and product.price is None and product.stock in (None, "unknown"):
                 row.note = "a product page with no price or stock on it"
                 product = None
+            want = CURRENCY[self.country]
+            if page_type == "product" and product is not None and product.currency not in (None, want):
+                row.note = f"priced in {product.currency}: a store for another country than {self.country.upper()}"
+                return
             if page_type == "product" and product is not None:
-                row.product = product
+                row.product, row.note = product, ""
                 row.match, row.why = ident.match(product) if ident else ("exact", "reference")
                 if self.save_samples and any(product.sources.get(k) == "llm" for k in ("name", "price")):
                     recipes.save_sample(f.final_url, f.html, product, page_type)

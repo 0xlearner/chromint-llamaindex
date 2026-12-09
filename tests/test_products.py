@@ -172,3 +172,17 @@ def test_cheapest_only_within_one_currency():
         row("d.com", 120.0, "USD", stock_="out_of_stock"), row("e.com", 189.0, "USD")])  # fmt: skip
     assert res.currency() == "USD" and res.cheapest().store == "e.com"
     assert "Prices in PKR aren't compared" in res.to_markdown()
+
+
+def test_country_of_url():
+    from chromint_llamaindex.compare import country_of_url
+
+    assert country_of_url("https://priceoye.pk/wireless-earbuds/bose/qc") == "pk"
+    assert country_of_url("https://www.mega.com.pk/x") == "pk"
+    assert country_of_url("https://www.argos.co.uk/product/1") == "gb"
+    assert country_of_url("https://www.sony.com/za/electronics/wh-1000xm5") == "za"
+    assert country_of_url("https://www.logitech.com/en-us/shop/p/mx-master-3s") == "us"
+    assert country_of_url("https://www.logitech.com/en-gb/shop/p/mx-master-3s") == "gb"
+    assert country_of_url("https://www.bestbuy.com/site/x") is None
+    assert country_of_url("https://www.walmart.com/ip/x/1") is None  # "ip" isn't a country
+    assert country_of_url("https://store.example.io/p/1") is None
