@@ -99,16 +99,20 @@ def make_tools(
         url = f"https://www.amazon.com/dp/{value}" if _ASIN.match(value) else value
         return render(await fetch(url))
 
-    async def compare_product(product: str) -> str:
+    async def compare_product(product: str, color: str = "", size: str = "", capacity: str = "") -> str:
         """Compare one product across stores: finds stores with Brave, reads
         each store's product page (following at most a couple of links to
         reach it), checks it is the same product (by GTIN/MPN or brand and
         model number), and returns a table of price, condition, stock,
         rating and seller per store, with the cheapest matched new offer.
         `product` is a product name with its model ("Sony WH-1000XM5"), an
-        Amazon ASIN, or a product page URL. Takes up to two minutes."""
+        Amazon ASIN, or a product page URL. For one variant, pass color,
+        size (clothing, shoe or screen size) and/or capacity (storage or
+        volume, e.g. "256GB", "6 quart"), or put them in the name; each row
+        then says whether it's that variant, and the cheapest is picked
+        among those. Takes up to three minutes."""
         async with Comparison(reader.settings, budget, ladder=reader.ladder()) as c:
-            result = await c.run(product)
+            result = await c.run(product, color=color or None, size=size or None, capacity=capacity or None)
         doc = Document(id_=f"compare:{product}", text=result.to_markdown(),
                        metadata={"url": f"compare:{product}", "fetched_via": "compare",
                                  "seconds": round(result.used.get("seconds", 0), 1), **result.metadata()},

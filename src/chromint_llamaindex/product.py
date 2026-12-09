@@ -13,6 +13,7 @@ from typing import Any
 #: Fields a record is merged on, in display order.
 FIELDS = (
     "name", "brand", "model", "gtin", "mpn", "sku", "asin",
+    "color", "size", "capacity",
     "price", "currency", "list_price", "condition", "stock", "stock_left",
     "seller", "shipping", "rating", "rating_count",
 )  # fmt: skip
@@ -29,6 +30,10 @@ class Product:
     mpn: str | None = None
     sku: str | None = None
     asin: str | None = None
+    #: The variant this page is for (the selected option).
+    color: str | None = None
+    size: str | None = None
+    capacity: str | None = None
     price: float | None = None
     currency: str | None = None
     list_price: float | None = None
@@ -93,6 +98,7 @@ class Product:
         ids = ", ".join(f"{n.upper()} {getattr(self, n)}" for n in ("gtin", "mpn", "asin", "sku") if getattr(self, n))
         rows = [
             ("Brand", self.brand), ("Model", self.model), ("Identifiers", ids or None),
+            ("Variant", " · ".join(x for x in (self.color, self.capacity, self.size) if x) or None),
             ("Price", money(self.price) or "not shown on the page"),
             ("List price", money(self.list_price)), ("Condition", self.condition),
             ("Stock", self.stock and self.stock + (f" ({self.stock_left} left)" if self.stock_left else "")),

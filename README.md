@@ -296,6 +296,26 @@ product page, not from search snippets:
    what's left, and the [eval](#extraction-and-matching-eval) is why it
    ranks last. Each field records which source supplied it.
 
+**Variants: colour, size, capacity.** Each offer records the variant its
+page is for. That comes from Amazon's variant selector, JSON-LD, the
+grounded model, or the product name ("…, 6 Quart, Black").
+- **Asking for a variant.** Name it in the search ("Instant Pot Duo
+  7-in-1 6 quart", "Sony WH-1000XM5 silver") or pass `color`, `size` or
+  `capacity`. Units are normalised: 6-Quart = 6 qt, 256GB = 256 gb,
+  65" = 65 in.
+- **Wrong variant on the page.** If a store's page is the right product
+  but the wrong variant, the next page is the link on it that names the
+  wanted one.
+- **The table** shows each row's variant: ✗ for the wrong one, ? when the
+  page doesn't say. Wrong variants are listed but not compared.
+- **The cheapest** is among offers confirmed to be the wanted variant.
+  Only if none are confirmed does it fall back to one whose page doesn't
+  say, flagged as such. With no variant named, it's the cheapest new
+  offer of any variant.
+- **Capacities aren't model numbers.** "6QT", "128GB", "55-inch" and
+  "7-in-1" are no longer taken for model numbers, which had made Instant
+  Pot's own "Duo 6QT" page look like a different model.
+
 A run on the Bose QuietComfort Headphones (ASIN B0CCZ26B5V, US proxy):
 
 ```
@@ -355,7 +375,7 @@ Matching, against "is this the product that was searched for?":
 
 | Label | likely | unsure | different |
 |---|---|---|---|
-| same product | 56 | 4 | 0 |
+| same product | 55 | 5 | 0 |
 | another model or edition | **0** | 13 | 0 |
 
 The first run of this eval changed the design:
@@ -377,9 +397,9 @@ The first run of this eval changed the design:
   available" is now read.
 
 Model results vary by a page or two between runs, even at temperature 0.
-The other 4 same-product pages left "unsure" are abbreviations ("QC Ultra"
-for "QuietComfort Ultra") and "Mini" sizes the labeler called the same
-product. [Variant matching](#todo) is next.
+The 5 same-product pages left "unsure" are abbreviations ("QC Ultra" for
+"QuietComfort Ultra"), "Mini" sizes the labeler called the same product,
+and a page that leaves the brand out of the name.
 
 ### Site recipes: learned, then reviewed
 
@@ -567,10 +587,10 @@ completes it.
   store priced in another currency is left out after reading. From the
   home IP, a Nintendo Switch OLED run skipped 8 Pakistani stores unvisited
   and dropped 4 more priced in PKR, so the budget went to US stores.
-- [ ] **Variant matching: size and colour.** Read each offer's colour and
-  size (and storage/capacity); match the variant the user named, or the
-  cheapest new one when none is named; follow the link to the right
-  variant when a store shows another.
+- [x] **Variant matching: size and colour** (and capacity). See
+  [variants](#comparing-one-product-across-stores). "Instant Pot Duo
+  7-in-1 6 quart" from the home IP: every compared row was a 6 qt, and the
+  cheapest was picked among them.
 - [ ] **Seller policy.** Show the main (buy-box) seller and the best offer
   from any seller, e.g. Amazon's "See All Buying Options".
 - [ ] **Review pages.** Follow a store's public reviews/Q&A link within the

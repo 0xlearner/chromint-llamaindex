@@ -41,6 +41,7 @@ from .product import Product
 from .productpage import read_product
 from .recipes import Recipes
 from .sites import amazon, brave
+from .variant import Want
 
 
 @dataclass
@@ -105,13 +106,19 @@ def _squash(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", text.lower())
 
 
+#: Letter-and-digit tokens that aren't model numbers: capacities and sizes
+#: ("6qt", "128gb", "55in"), feature counts ("7in1"), ordinals ("2nd").
+_NOT_MODEL = re.compile(r"\d+(?:\.\d+)?(?:gb|tb|mb|qt|quarts?|oz|ml|l|liters?|mah|in|inch|inches|mm|cm|w|v|hz|k|"
+                        r"pack|pcs|pc|ft|lb|lbs|st|nd|rd|th)|\d+in\d+")
+
+
 def model_tokens(text: str) -> set[str]:
     """Model-number-like tokens: letters and digits together ("WH-1000XM5",
     "V15", "3S"), squashed so "WH 1000XM5" and "wh1000xm5" agree."""
     tokens = set()
     for raw in re.findall(r"[A-Za-z0-9]+(?:[-/][A-Za-z0-9]+)*", text):
         t = _squash(raw)
-        if re.search(r"\d", t) and re.search(r"[a-z]", t) and len(t) >= 2:
+        if re.search(r"\d", t) and re.search(r"[a-z]", t) and len(t) >= 2 and not _NOT_MODEL.fullmatch(t):
             tokens.add(t)
     return tokens
 
@@ -206,6 +213,9 @@ class StoreRow:
     pages: int = 0
     note: str = ""
     brave_price: float | None = None
+    #: Is this the wanted variant? yes | no | unknown (the page doesn't say).
+    variant: str = "yes"
+    variant_why: str = ""
 
 
 @dataclass
@@ -217,6 +227,7 @@ class Result:
     used: dict[str, Any] = field(default_factory=dict)
     proposals: list[str] = field(default_factory=list)
     country: str = "us"
+    want: Want | None = None
 
     def offers(self) -> list[StoreRow]:
         """Rows that are the product, with a price."""
@@ -234,8 +245,12 @@ class Result:
     def cheapest(self) -> StoreRow | None:
         cur = self.currency()
         good = [r for r in self.offers() if (r.product.condition in (None, "new"))
-                and r.product.stock != "out_of_stock" and (r.product.currency or "USD") == cur]  # fmt: skip
-        return min(good, key=lambda r: r.product.price) if good else None
+                and r.product.stock != "out_of_stock" and (r.product.currency or "USD") == cur
+                and r.variant != "no"]  # fmt: skip
+        # The wanted variant, confirmed; else one whose page doesn't say (flagged).
+        sure = [r for r in good if r.variant == "yes"]
+        pool = sure or good
+        return min(pool, key=lambda r: r.product.price) if pool else None
 
     def to_markdown(self) -> str:
         lines = [f"# {self.query}: prices across stores", ""]
@@ -243,9 +258,11 @@ class Result:
         known = [f"brand {ident.brand}" if ident.brand else "", f"GTIN {ident.gtin}" if ident.gtin else "",
                  f"MPN {ident.mpn}" if ident.mpn else "", "model " + ", ".join(sorted(ident.models)) if ident.models else ""]  # fmt: skip
         lines.append(f"Stores for: {self.country.upper()} ({CURRENCY.get(self.country, '?')}). "
-                     "Matched on: " + (", ".join(k for k in known if k) or "the name only"))
-        lines += ["", "| Store | Brave # | Match | Price | Condition | Stock | Rating | Seller | Read from | Page |",
-                  "|---|---|---|---|---|---|---|---|---|---|"]  # fmt: skip
+                     "Matched on: " + (", ".join(k for k in known if k) or "the name only") + ". "
+                     f"Variant wanted: {self.want.describe() if self.want else 'any'}.")
+        lines += ["", "| Store | Brave # | Match | Variant | Price | Condition | Stock | Rating | Seller | Read from | Page |",
+                  "|---|---|---|---|---|---|---|---|---|---|---|"]  # fmt: skip
+        marks = {"yes": "", "no": " ✗", "unknown": " ?"}
         order = {"exact": 0, "likely": 1, "unsure": 2, "different": 3}
         for r in sorted((r for r in self.rows if r.product), key=lambda r: (order.get(r.match, 4), r.product.price if r.product and r.product.price else 1e12)):
             p = r.product
@@ -255,14 +272,21 @@ class Result:
             rating = f"{p.rating}★ ({p.rating_count:,})" if p and p.rating and p.rating_count else (
                 f"{p.rating}★" if p and p.rating else "")  # fmt: skip
             src = ", ".join(sorted(set(p.sources.get(k, "") for k in ("name", "price") if p.sources.get(k)))) if p else ""
+            shown = " · ".join(x for x in (p.color, p.capacity, p.size) if x) if p else ""
+            var = (shown or "-") + (marks[r.variant] if self.want and self.want.any() else "")
             lines.append(
-                f"| {r.store} | {r.brave_position or '-'} | {r.match} ({r.why}) | {price} | {p.condition or '' if p else ''} "
+                f"| {r.store} | {r.brave_position or '-'} | {r.match} ({r.why}) | {var} | {price} | {p.condition or '' if p else ''} "
                 f"| {stock_} | {rating} | {(p.seller or '') if p else ''} | {src} | {r.url} |"
             )
         best = self.cheapest()
         if best:
-            lines += ["", f"Cheapest new, not out of stock, matched: **{best.store}** at "
-                          f"{best.product.price:,.2f} {best.product.currency or 'USD'}."]  # fmt: skip
+            which = f" {self.want.describe()}" if self.want and self.want.any() else ""
+            caveat = " (the page doesn't show its variant)" if best.variant == "unknown" else ""
+            lines += ["", f"Cheapest new{which}, not out of stock, matched: **{best.store}** at "
+                          f"{best.product.price:,.2f} {best.product.currency or 'USD'}{caveat}."]  # fmt: skip
+        wrong = [f"- {r.store}: {r.variant_why}" for r in self.offers() if r.variant == "no"]
+        if wrong:
+            lines += ["", "Other variants (not compared):", *wrong]
         others = sorted({r.product.currency for r in self.offers() if (r.product.currency or "USD") != self.currency()})
         if others:
             lines.append(f"Prices in {', '.join(o or '?' for o in others)} aren't compared with "
@@ -346,6 +370,7 @@ class Comparison:
         self.used: dict[str, Any] = {"pages": 0, "bytes": 0, "browser": 0, "model_reads": 0}
         self._deadline = time.monotonic() + self.budget.seconds
         self.ladder.browser_budget = self.budget.max_browser
+        self._want = Want("")
 
     def _take_page(self) -> None:
         if self.used["pages"] >= self.budget.max_pages:
@@ -383,15 +408,21 @@ class Comparison:
         return rp is None or rp.can_fetch("*", url)
 
     # -- steps --
-    async def run(self, product: str) -> Result:
+    async def run(
+        self, product: str, *, color: str | None = None, size: str | None = None, capacity: str | None = None
+    ) -> Result:
+        """Compare `product` (a name, ASIN or URL). A variant comes from the
+        name's own words ("... 6 quart black") or from color/size/capacity."""
         self._start()
         start = time.monotonic()
         llm = llm_extract.client() if self.use_model else None
         try:
             ref, ref_row = await self._reference(product, llm)
             query = _search_name(product, ref)
-            ident = Identity.from_product(query, ref)
-            result = Result(query, ident, country=self.country)
+            want = Want.from_query(query, color=color, size=size, capacity=capacity)
+            self._want = want
+            ident = Identity.from_product(want.base, ref)
+            result = Result(query, ident, country=self.country, want=want)
             if ref_row is not None:
                 ref_row.match, ref_row.why = "exact", "the product you gave"
                 result.rows.append(ref_row)
@@ -502,9 +533,12 @@ class Comparison:
                 if self.save_samples and any(product.sources.get(k) == "llm" for k in ("name", "price")):
                     recipes.save_sample(f.final_url, f.html, product, page_type)
                 if row.match in ("exact", "likely"):
-                    return
+                    row.variant, row.variant_why = self._want.check(product) if ident else ("yes", "")
+                    if row.variant != "no":
+                        return
             # A listing, or the wrong product/variant: try the best link on the page.
-            nxt = _best_link(f.html, f.final_url, ident, tried) if ident else None
+            want = self._want if ident and self._want.any() else None
+            nxt = _best_link(f.html, f.final_url, ident, tried, want) if ident else None
             if nxt is None:
                 if page_type not in ("product",):
                     article = "an" if page_type[:1] in "aeiou" else "a"
@@ -537,7 +571,11 @@ def _store_name(host: str) -> str:
     return parts[0].capitalize() if parts else host
 
 
-def _best_link(page: str, base: str, ident: Identity | None, tried: set[str]) -> str | None:
+def _best_link(
+    page: str, base: str, ident: Identity | None, tried: set[str], want: Want | None = None
+) -> str | None:
+    """The same-site link most likely to be the product's page (naming its
+    model), and, when a variant is wanted, naming that variant too."""
     if ident is None:
         return None
     try:
@@ -559,6 +597,11 @@ def _best_link(page: str, base: str, ident: Identity | None, tried: set[str]) ->
         score += 0.5 if PRODUCT_PATH.search(parts.path) else 0
         if ident.models and not any(m in squashed for m in ident.models):
             continue  # must name the model when we know it
+        if want is not None:
+            hits = sum(_squash(w) in squashed for w in want.words())
+            if not hits:
+                continue  # looking for a variant: the link must name it
+            score += 2.0 * hits
         if score >= 1.3 and (best is None or score > best[0]):
             best = (score, href.split("#")[0])
     return best[1] if best else None

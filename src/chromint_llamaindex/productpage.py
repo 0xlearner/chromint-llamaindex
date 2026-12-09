@@ -17,7 +17,7 @@ from typing import Any
 
 import httpx
 
-from . import llm_extract
+from . import llm_extract, variant
 from .extract import structured
 from .product import Product
 from .recipes import REQUIRED, Recipe, Recipes
@@ -81,4 +81,9 @@ async def read_product(
             notes["stale_recipe"] = missed
     if product is not None and not (product.name or product.price is not None):
         product = None
+    if product is not None:  # the variant a name carries ("..., 6 Quart, Black")
+        for kind, value in variant.from_name(product.name).items():
+            if getattr(product, kind) is None:
+                setattr(product, kind, value)
+                product.sources[kind] = "name"
     return page_type or ("product" if product else "unknown"), product, notes

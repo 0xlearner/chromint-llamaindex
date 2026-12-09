@@ -101,7 +101,8 @@ def from_json_ld(page: str, url: str = "") -> Product | None:
 
     node = next((x for n in nodes if (x := priced(n))), nodes[0])
     p = Product(url=url, name=_name(node.get("name")), brand=_name(node.get("brand")),
-                model=_name(node.get("model")), mpn=_name(node.get("mpn")), sku=_name(node.get("sku")))  # fmt: skip
+                model=_name(node.get("model")), mpn=_name(node.get("mpn")), sku=_name(node.get("sku")),
+                color=_name(node.get("color")), size=_name(node.get("size")))  # fmt: skip
     p.gtin = next((_name(node.get(k)) for k in ("gtin", "gtin13", "gtin12", "gtin14", "gtin8") if node.get(k)), None)
     offer = _offer(node)
     if offer:

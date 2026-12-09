@@ -35,6 +35,8 @@ guess. Use null for anything the page doesn't show. Answer as JSON:
  "list_price": "<the was/list price as printed>",
  "stock_text": "<the page's exact stock wording, e.g. 'Only 3 left'>",
  "condition_text": "<the page's exact condition wording, e.g. 'Refurbished'>",
+ "color": "<the selected colour as shown>", "size": "<the selected size as shown>",
+ "capacity": "<the selected storage/volume as shown, e.g. 256GB, 6 Quart>",
  "seller": str, "shipping": "<exact shipping wording>",
  "rating": "<e.g. 4.6>", "rating_count": "<e.g. 1,234>",
  "features": [up to 8 short feature lines copied from the page],
@@ -117,6 +119,7 @@ def ground(raw: dict[str, Any], page: str, url: str) -> tuple[str, Product]:
         return v.strip() if (_exact_on_page(v, norm) if exact else _words_on_page(v, norm)) else None
 
     p.name, p.brand, p.seller, p.shipping = text("name"), text("brand", True), text("seller"), text("shipping")
+    p.color, p.size, p.capacity = text("color"), text("size"), text("capacity")
     p.model, p.gtin, p.mpn, p.sku = (text(k, True) for k in ("model", "gtin", "mpn", "sku"))
     for name in ("price", "list_price", "rating"):
         n = _number(raw.get(name))

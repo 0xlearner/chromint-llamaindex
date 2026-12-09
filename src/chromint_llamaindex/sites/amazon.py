@@ -62,6 +62,8 @@ class AmazonProduct:
     stars: dict[int, int]
     customers_say: str | None
     aspects: list[Aspect]
+    #: The selected variant, {"color_name": "Black", "size_name": ...}.
+    variant: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -151,6 +153,10 @@ def parse_product(page: str, url: str = "") -> AmazonProduct | None:
         status = "in_stock" if buy else "out_of_stock" if root.xpath(
             '//*[@id="outOfStock" or @id="outOfStockBuyBox_feature_div"]') else "unknown"  # fmt: skip
     used_only = bool(root.xpath('//*[@id="usedOnlyBuybox"]'))
+    variant = {}
+    for el in root.xpath('//*[starts-with(@id,"inline-twister-expanded-dimension-text-")]'):
+        if text := _text(el):
+            variant[el.get("id").removeprefix("inline-twister-expanded-dimension-text-")] = text
 
     return AmazonProduct(
         asin=asin,
@@ -163,6 +169,7 @@ def parse_product(page: str, url: str = "") -> AmazonProduct | None:
         stock_status=status,
         stock_left=left,
         condition="used" if used_only else "new",
+        variant=variant,
         bought_past_month=_one(root, '//*[contains(@id,"social-proofing-faceout-title")]'),
         deliver_to=_one(root, '//*[@id="glow-ingress-line2"]'),
         rating=rating,
@@ -268,6 +275,9 @@ def to_product(p: AmazonProduct, url: str) -> Product:
         url=url, name=p.title, brand=p.brand, asin=p.asin, price=p.price,
         currency={"$": "USD"}.get(p.currency or "", p.currency), list_price=p.list_price,
         condition=p.condition, stock=p.stock_status, stock_left=p.stock_left,
+        color=p.variant.get("color_name"), size=p.variant.get("size_name"),
+        capacity=next((v for k, v in p.variant.items() if k in ("capacity_name", "style_name", "size_name")
+                       and re.search(r"\d\s*(gb|tb|qt|quart|oz|ml|l)\b", v, re.I)), None),
         rating=p.rating, rating_count=p.rating_count, stars=dict(p.stars),
         review_snippets=[q for a in p.aspects for q in a.quotes[:1]][:3],
     )  # fmt: skip

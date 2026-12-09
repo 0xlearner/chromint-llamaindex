@@ -22,10 +22,13 @@ async def main() -> None:
     ap.add_argument("--browser", type=int, default=3, help="browser visits for the whole run")
     ap.add_argument("--seconds", type=float, default=180)
     ap.add_argument("--country", default="us", help="stores for this country (us, gb, pk, ...)")
+    ap.add_argument("--color")
+    ap.add_argument("--size", help="clothing, shoe or screen size")
+    ap.add_argument("--capacity", help="storage or volume, e.g. 256GB, 6 quart")
     a = ap.parse_args()
     budget = Budget(max_stores=a.stores, pages_per_store=a.pages, max_browser=a.browser, seconds=a.seconds)
     async with Comparison(Settings(), budget, country=a.country) as c:
-        result = await c.run(a.product)
+        result = await c.run(a.product, color=a.color, size=a.size, capacity=a.capacity)
     print(result.to_markdown())
 
 
