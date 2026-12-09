@@ -21,9 +21,11 @@ _SCHEMA = {
 #: Wording on product pages, checked in order (first match wins).
 _TEXT = [
     (r"temporarily out of stock|available to ship in|usually ships within \d+ to \d+ (weeks|months)", "backorder"),
-    (r"currently unavailable|out of stock|sold out|no longer available|discontinued", "out_of_stock"),
+    (r"currently unavailable|out of stock|sold out|no longer available|discontinued|"
+     r"(email|notify) me when (it'?s )?(available|back)|notify me", "out_of_stock"),
     (r"pre-?order|will be released on|available for pre", "preorder"),
-    (r"in stock|left in stock|available now|ships (today|tomorrow|within)", "in_stock"),
+    (r"in stock|left in stock|available now|ships (today|tomorrow|within)|in-stock|"
+     r"(stock|availability)( info| status)?\s*:\s*available|^\s*available\s*$", "in_stock"),
 ]
 _LEFT = re.compile(r"only (\d+) left", re.I)
 

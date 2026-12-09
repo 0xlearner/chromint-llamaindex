@@ -17,4 +17,7 @@ def test_page_wording():
     assert stock.from_text("Temporarily out of stock. We are working hard to be back in stock.")[0] == "backorder"
     assert stock.from_text("Available to ship in 1-2 days.")[0] == "backorder"
     assert stock.from_text("This item will be released on March 3, 2027.")[0] == "preorder"
+    assert stock.from_text("Stock Info: Available")[0] == "in_stock"
+    assert stock.from_text("Email me when available")[0] == "out_of_stock"
+    assert stock.from_text("Google Assistant is only available for Android")[0] == "unknown"
     assert stock.from_text(None) == (None, None)

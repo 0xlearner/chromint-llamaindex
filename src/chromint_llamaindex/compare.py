@@ -90,12 +90,32 @@ def model_tokens(text: str) -> set[str]:
 
 
 #: Words that make a different edition of a product ("QuietComfort Ultra").
-EDITIONS = {"ultra", "pro", "max", "mini", "plus", "lite", "air", "slim", "xl", "se", "gen", "2nd", "3rd",
-            "4th", "5th", "oled", "kids", "sport", "elite", "studio", "deluxe", "bundle", "refurbished", "renewed"}
+EDITIONS = {"ultra", "pro", "max", "mini", "plus", "lite", "air", "slim", "xl", "se",
+            "oled", "kids", "sport", "elite", "studio", "deluxe", "bundle",
+            "mac", "business", "absolute", "extra", "submarine", "complete", "kit", "combo", "pack"}
+#: "2nd generation", "Gen 3", "(3rd gen)": a generation number.
+_GEN = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)?[\s-]*gen(?:eration)?\b|\bgen(?:eration)?[\s-]*(\d{1,2})\b", re.I)
 
 
 def _words(text: str) -> set[str]:
-    return {w for w in re.findall(r"[a-z0-9]+", text.lower()) if len(w) > 2 or w.isdigit()}
+    """Words for name matching: "2nd" counts as "2"; "gen"/"generation" and
+    marketing filler don't count."""
+    text = re.sub(r"\b(\d{1,2})(st|nd|rd|th)\b", r"\1", text.lower())
+    return {w for w in re.findall(r"[a-z0-9]+", text)
+            if (len(w) > 2 or w.isdigit()) and w not in ("gen", "generation", "newest", "latest")}  # fmt: skip
+
+
+def _edition_words(name: str, query: str) -> set[str]:
+    """What makes `name` another edition than `query` asked for: edition words
+    standing alone ("Ultra", not "Ultra-fast") and a generation number."""
+    alone = set(re.findall(r"(?<![-\w])([a-z]+)(?![-\w])", name.lower()))
+    extra = (alone & EDITIONS) - _words(query)
+    q = _words(query)
+    for m in _GEN.finditer(name):
+        n = m.group(1) or m.group(2)
+        if n not in q:
+            extra.add(f"gen {n}")
+    return extra
 
 
 @dataclass
@@ -125,8 +145,11 @@ class Identity:
         if self.brand and p.brand and _squash(self.brand) not in _squash(p.brand) and _squash(p.brand) not in _squash(self.brand):
             return "different", f"brand {p.brand!r}"
         squashed = _squash(name)
+        extra = _edition_words(name, self.query)
         if self.models:
             if all(m in squashed for m in self.models):
+                if extra:
+                    return "unsure", f"name adds {', '.join(sorted(extra))}"
                 return "likely", "model " + ", ".join(sorted(self.models))
             theirs = model_tokens(name)
             if theirs and not theirs & self.models:
@@ -134,7 +157,6 @@ class Identity:
             return "unsure", "model number not on the page"
         want, theirs = _words(self.query), _words(name)
         share = len(want & theirs) / len(want) if want else 0
-        extra = (theirs & EDITIONS) - want
         if share >= 0.8 and extra:
             return "unsure", f"name adds {', '.join(sorted(extra))}"
         return ("likely", "name matches") if share >= 0.8 else ("unsure", f"name shares {share:.0%} of the query")

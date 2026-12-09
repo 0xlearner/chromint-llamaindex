@@ -284,16 +284,17 @@ product page, not from search snippets:
 5. **Extract** into one product record (`product.py`): name, brand,
    identifiers, price, list price, condition, stock (and units left),
    seller, shipping, rating and count, features, specs and review lines.
-   The cheapest step that works wins:
+   Which source wins, per field:
 
-   Amazon's parser → a reviewed site recipe → JSON-LD, microdata,
-   OpenGraph → a model reading the page text
+   Amazon's parser > a reviewed site recipe > a model reading the page
+   text > JSON-LD, microdata, OpenGraph
 
-   The model is asked only while the name, price or stock is still
-   missing. Its answers are **grounded**: a value is kept only if the page
-   prints it (prices and counts in any usual format, names by most of
-   their words, quotes verbatim). Each field records which step supplied
-   it.
+   The model is asked unless Amazon's parser or a recipe already gave the
+   name, price, stock and rating. Its answers are **grounded**: a value is
+   kept only if the page prints it (prices and counts in any usual format,
+   names by most of their words, quotes verbatim). Declared data fills
+   what's left, and the [eval](#extraction-and-matching-eval) is why it
+   ranks last. Each field records which source supplied it.
 
 A run on the Bose QuietComfort Headphones (ASIN B0CCZ26B5V, US proxy):
 
@@ -322,6 +323,60 @@ results, structured data alone gave a price on 46.
 **Where you search from matters.** Brave localizes results to the IP even
 with a US country cookie, and Amazon hides its price outside its delivery
 area. For US prices, run with the US proxy (`CHROMINT_USE_PROXY=1`).
+
+### Extraction and matching eval
+
+`eval/products.py` scores extraction field by field and the matcher, on 85
+store pages from Brave results for 9 product searches (75 of them product
+pages). Labels come from DeepSeek V4 Pro reading more of each page, with a
+verbatim quote required for every value. A value whose quote isn't on the
+page is dropped. They're model labels, not human ones: disagreements go to
+`eval/data/products_review.csv`, and corrections override them. Each cell
+is right / wrong / missing, out of the pages that show the field:
+
+| Field | Declared data alone | Model alone | Pipeline |
+|---|---|---|---|
+| name | 41 / 8 / 26 of 75 | 70 / 2 / 3 | 69 / 4 / 2 |
+| brand | 21 / 0 / 53 of 74 | 60 / 1 / 13 | 67 / 2 / 5 |
+| **price** | 37 / 2 / 18 of 57 | 56 / 0 / 1 | **57 / 0 / 0** |
+| currency | 38 / 0 / 20 of 58 | 42 / 0 / 16 | 56 / 0 / 2 |
+| stock | 22 / 5 / 20 of 47 | 30 / 0 / 17 | 35 / 1 / 11 |
+| condition | 11 / 0 / 11 of 22 | 19 / 0 / 3 | 22 / 0 / 0 |
+| rating | 3 / 0 / 34 of 37 | 35 / 0 / 2 | 35 / 0 / 2 |
+| rating count | 5 / 0 / 39 of 44 | 38 / 0 / 6 | 38 / 0 / 6 |
+
+The Walmart recipe was right on all 14 Walmart pages for name, price,
+rating and count.
+
+Matching, against "is this the product that was searched for?":
+
+| Label | likely | unsure | different |
+|---|---|---|---|
+| same product | 56 | 4 | 0 |
+| another model or edition | **0** | 13 | 0 |
+
+The first run of this eval changed the design:
+- **Declared data was wrong in specific ways.** Template stock said
+  "InStock" on sold-out pages (5 times). The regular price sat beside a
+  sale. The brand was the store ("Dyson Pakistan Store", "megagamespk").
+  So declared data now ranks below the grounded model, and a declared
+  brand must appear in the product's name to be kept.
+- **The pipeline asked the model too rarely.** It asked only while name,
+  price or stock was missing, so ratings and counts stayed empty. Rating
+  is now one of the fields that trigger the model.
+- **The matcher let 10 different products through as "likely":** "MX
+  Master 3S for Mac", "V15 Detect Absolute", "Duo Mini". The edition check
+  only ran on name matches. It now runs on model-number matches too, with
+  more edition words and generation numbers ("2nd Gen" vs a search
+  without one). Matching "Ultra-fast" or "Refurbished" as editions had
+  over-flagged; that's fixed too.
+- **Stock wording** like "Stock Info: Available" and "Email me when
+  available" is now read.
+
+Model results vary by a page or two between runs, even at temperature 0.
+The other 4 same-product pages left "unsure" are abbreviations ("QC Ultra"
+for "QuietComfort Ultra") and "Mini" sizes the labeler called the same
+product. [Variant matching](#todo) is next.
 
 ### Site recipes: learned, then reviewed
 
@@ -496,9 +551,13 @@ completes it.
   pages with no price or stock are listed as not compared instead of as
   rows, connection failures say so (the proxy resets Best Buy), and
   `examples/value_agent.py` prints what happened inside the comparison.
-- [ ] **Extraction and matching eval.** Hand-label product pages (fields)
-  and store/product pairs (same product or not); score recipe vs declared
-  data vs model per field, and the matcher's exact/likely/unsure/different.
+- [x] **Extraction and matching eval.** `eval/products.py`: 85 store
+  pages, fields and matching scored per source; see [the
+  eval](#extraction-and-matching-eval). It changed the source order (the
+  grounded model above declared data) and closed the edition gap in
+  matching (10 wrong products let through → 0). Labels are model-made
+  with quotes; 7 disagreements wait in `eval/data/products_review.csv`
+  for a person.
 - [ ] **One country per run.** Keep stores whose currency or country
   doesn't match the run's country out of the comparison, instead of
   spending budget on them.

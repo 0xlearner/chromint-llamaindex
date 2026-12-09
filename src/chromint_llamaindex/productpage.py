@@ -1,10 +1,14 @@
-"""Read a product page into a `Product`, cheapest step first:
+"""Read a product page into a `Product`. Which source wins, per field:
 
-    Amazon's own parser -> a reviewed recipe -> JSON-LD / microdata /
-    OpenGraph -> a model reading the page text (grounded; optional)
+    Amazon's own parser > a reviewed recipe > a model reading the page text
+    (grounded) > JSON-LD / microdata / OpenGraph
 
-Each step fills only what the steps before it left empty. The model is asked
-only while the name, price or stock is still missing.
+Declared data comes last because eval/products.py found it stale or wrong
+more often than the grounded model: template stock ("InStock" on sold-out
+pages), the regular price beside a sale, the store as the brand. It still
+fills whatever the others leave empty, and it's all there is without a
+model. The model is asked unless Amazon's parser or a recipe already gave
+the name, price, stock and rating.
 """
 
 from __future__ import annotations
@@ -20,21 +24,26 @@ from .recipes import REQUIRED, Recipe, Recipes
 from .sites import amazon
 
 #: Without these the model is asked (if allowed).
-CORE = ("name", "price", "stock")
+CORE = ("name", "price", "stock", "rating")
 
 
-def read_offline(url: str, html: str, recipes: Recipes | None = None) -> tuple[Product | None, Recipe | None]:
-    """The steps that need no model: (product or None, recipe used)."""
+def _own(url: str, html: str, recipes: Recipes | None) -> tuple[Product | None, Recipe | None]:
+    """A site's own reader: Amazon's parser or an approved recipe."""
     if amazon.is_product_url(url):
         parsed = amazon.parse_product(html, url)
         if parsed is not None:
             return amazon.to_product(parsed, url), None
     recipe = recipes.for_url(url) if recipes else None
-    found = recipe.apply(html, url) if recipe else None
+    return (recipe.apply(html, url), recipe) if recipe else (None, None)
+
+
+def read_offline(url: str, html: str, recipes: Recipes | None = None) -> tuple[Product | None, Recipe | None]:
+    """The steps that need no model: (product or None, recipe used)."""
+    own, recipe = _own(url, html, recipes)
     declared = structured(html, url)
-    if found is None:
+    if own is None:
         return declared, None
-    return found.fill(declared), recipe
+    return own.fill(declared), recipe
 
 
 async def read_product(
@@ -47,16 +56,24 @@ async def read_product(
 ) -> tuple[str, Product | None, dict[str, Any]]:
     """(page_type, product, notes). page_type: product | listing | article |
     other | unknown (no model and nothing declared)."""
-    product, recipe = read_offline(url, html, recipes)
+    own, recipe = _own(url, html, recipes)  # Amazon's parser or a recipe
+    declared = structured(html, url)
     notes: dict[str, Any] = {"recipe": recipe.host if recipe else None, "asked_model": False}
-    page_type = "product" if product and product.name and product.price is not None else None
-    if llm is not None and (product is None or product.missing(*CORE)):
+    product = own
+    page_type = "product" if own and own.name and own.price is not None else None
+    if llm is not None and (own is None or own.missing(*CORE)):
         notes["asked_model"] = True
         got = await llm_extract.extract(html, url, llm, title=title)
         if got is not None:
             kind, read = got
-            page_type = page_type or kind
-            product = product.fill(read) if product else (read if kind == "product" else None)
+            if page_type is None:
+                page_type = kind
+            if kind == "product" or own is not None:
+                product = product.fill(read) if product else read
+    if page_type is None and declared and declared.name and declared.price is not None:
+        page_type = "product"  # no model: the page's own declaration decides
+    if page_type == "product":
+        product = product.fill(declared) if product else declared
     if recipe and product and product.price is not None:
         missed = [f for f in REQUIRED if product.sources.get(f) != "recipe"]
         if missed and recipes:  # the page has them, the recipe no longer finds them

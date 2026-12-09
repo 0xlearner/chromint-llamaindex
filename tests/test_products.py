@@ -149,6 +149,14 @@ def test_search_name_and_editions():
     assert ident.match(Product(url="", name="Bose QuietComfort Headphones", brand="Bose"))[0] == "likely"
     assert ident.match(Product(url="", name="Bose QuietComfort Ultra Headphones", brand="Bose")) == (
         "unsure", "name adds ultra")
+    assert ident.match(Product(url="", name="Bose QuietComfort SC Headphones (2nd Gen)", brand="Bose")) == (
+        "unsure", "name adds gen 2")
+    pods = Identity("Apple AirPods Pro 2")
+    assert pods.match(Product(url="", name="Apple AirPods Pro (2nd generation) - White"))[0] == "likely"
+    mx = Identity("Logitech MX Master 3S", models={"3s"})
+    assert mx.match(Product(url="", name="MX Master 3S Performance Mouse, Ultra-fast Scrolling"))[0] == "likely"
+    assert mx.match(Product(url="", name="Refurbished MX Master 3S"))[0] == "likely"  # condition, not edition
+    assert mx.match(Product(url="", name="MX Master 3S for Mac"))[0] == "unsure"
 
 
 def test_cheapest_only_within_one_currency():

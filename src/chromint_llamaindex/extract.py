@@ -199,6 +199,11 @@ def structured(page: str, url: str = "") -> Product | None:
     first = found[0]
     for other in found[1:]:
         first.fill(other)
+    # Store templates often put the store in "brand" ("Dyson Pakistan Store",
+    # "megagamespk"): keep a brand only if the product's name carries it.
+    if first.brand and first.name and first.brand.lower() not in first.name.lower():
+        first.brand = None
+        first.sources.pop("brand", None)
     return first
 
 
