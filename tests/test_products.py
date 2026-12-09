@@ -374,3 +374,14 @@ async def test_price_filled_by_javascript_is_rendered(tmp_path, monkeypatch):
     row2 = StoreRow("shop.test", "Shop", 1, "https://shop.test/p/x200")
     await c._visit(row2, Identity("acme x200 blender"), object())
     assert len(lad.rendered) == 1 and row2.product is None
+
+
+def test_stock_wording_is_verbatim_and_elements_are_spaced():
+    page = "<html><body><main><h1>Acme X200</h1><span>$56.72</span><span>1 each</span>" \
+           "<a>Read more</a><b>Out of stock</b></main></body></html>"
+    text = llm_extract.visible_text(page)
+    assert "$56.72 1 each" in text and "Read more Out of stock" in text
+    _, p = llm_extract.ground({"page_type": "product", "stock_text": "In stock"}, text, "u")
+    assert p.stock is None  # "in" and "stock" are on the page, "In stock" isn't
+    _, p = llm_extract.ground({"page_type": "product", "stock_text": "Out of stock"}, text, "u")
+    assert p.stock == "out_of_stock"

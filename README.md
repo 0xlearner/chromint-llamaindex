@@ -412,14 +412,31 @@ is right / wrong / missing, out of the pages that show the field:
 
 | Field | Declared data alone | Model alone | Pipeline |
 |---|---|---|---|
-| name | 41 / 8 / 26 of 75 | 70 / 2 / 3 | 69 / 4 / 2 |
-| brand | 21 / 0 / 53 of 74 | 60 / 1 / 13 | 67 / 2 / 5 |
-| **price** | 37 / 2 / 18 of 57 | 56 / 0 / 1 | **57 / 0 / 0** |
-| currency | 38 / 0 / 20 of 58 | 42 / 0 / 16 | 56 / 0 / 2 |
-| stock | 22 / 5 / 20 of 47 | 30 / 0 / 17 | 35 / 1 / 11 |
+| name | 41 / 8 / 26 of 75 | 74 / 1 / 0 | 70 / 4 / 1 |
+| brand | 21 / 0 / 53 of 74 | 74 / 0 / 0 | 72 / 1 / 1 |
+| **price** | 37 / 2 / 18 of 57 | 57 / 0 / 0 | **57 / 0 / 0** |
+| currency | 38 / 0 / 20 of 58 | 45 / 0 / 13 | 56 / 0 / 2 |
+| stock | 22 / 5 / 20 of 47 | 33 / 2 / 12 | 35 / 1 / 11 |
 | condition | 11 / 0 / 11 of 22 | 19 / 0 / 3 | 22 / 0 / 0 |
-| rating | 3 / 0 / 34 of 37 | 35 / 0 / 2 | 35 / 0 / 2 |
-| rating count | 5 / 0 / 39 of 44 | 38 / 0 / 6 | 38 / 0 / 6 |
+| rating | 3 / 0 / 34 of 37 | 37 / 0 / 0 | 37 / 0 / 0 |
+| rating count | 5 / 0 / 39 of 44 | 41 / 1 / 2 | 40 / 1 / 3 |
+
+**Page text now has a space between elements**, after Costco Same-Day
+showed what gluing did:
+- **Stock.** "Read more" + "Out of stock" read as "Read moreOut of
+  stockOut of stock…", so the model's correct "Out of stock" failed
+  grounding.
+- **Price.** "$56.72" + "1 each" read as "$56.721". The price only passed
+  because 56.721 is within a tenth of a cent of 56.72.
+- **The one "wrong" rating count is a labeling error from the same cause.**
+  Target prints "287" (ratings) beside "85 Questions"; glued, the labeler
+  read "28785". The pipeline now reads 287, which is correct.
+- **Stock and condition wording must now appear on the page verbatim.**
+  Matching most of its words let "In stock" pass on a page that said "Out
+  of stock".
+
+Re-extracting with spaced text improved the model's reads of name, brand,
+price and ratings.
 
 The Walmart recipe was right on all 14 Walmart pages for name, price,
 rating and count.
@@ -428,7 +445,7 @@ Matching, against "is this the product that was searched for?":
 
 | Label | likely | unsure | different |
 |---|---|---|---|
-| same product | 55 | 5 | 0 |
+| same product | 57 | 4 | 0 |
 | another model or edition | **0** | 13 | 0 |
 
 The first run of this eval changed the design:
@@ -467,14 +484,14 @@ accessory or bundle.
   that rule it accepted "Dyson Detect Absolute … V15" for "Dyson V15
   Detect", the one wrong product it let through.
 
-On the rules' 18 unsure matches:
+On the rules' 17 unsure matches:
 
 | | accepted | still unsure | dropped |
 |---|---|---|---|
-| same product | 3 | 2 | 0 |
+| same product | 2 | 2 | 0 |
 | not the same | 0 | 12 | 1 |
 
-Rules plus the decision model: same products accepted 58/60 (from 55), and
+Rules plus the decision model: same products accepted 59/61 (from 57), and
 still 0 different products accepted. The 2 left unsure are "Mini" pages.
 
 ### Site recipes: learned, then reviewed
@@ -688,7 +705,7 @@ completes it.
   archived on staleness so repairs learn from the changed site; approving
   a repair replaces its test pages; rejections expire after 30 days.
 - [x] **Decision model for unsure matches.** System One settles the rules'
-  unsure rows: 58/60 same products accepted (from 55), 0 wrong ones; it may
+  unsure rows: 59/61 same products accepted (from 57), 0 wrong ones; it may
   not overrule an edition word.
 - [x] **Prices filled in by JavaScript.** A product page with no price is
   rendered in the browser, scrolled, and awaited for up to 10 s for a

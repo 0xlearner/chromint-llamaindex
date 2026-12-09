@@ -62,7 +62,10 @@ def visible_text(page: str) -> str:
     for junk in root.xpath("//script|//style|//noscript|//svg|//template|//head"):
         junk.drop_tree()
     main = root.xpath("//main") or root.xpath("//body") or [root]
-    return " ".join(main[0].text_content().split())
+    # A space between elements: text_content() glues "Read more" and "Out of
+    # stock" into "Read moreOut of stock", and "$56.72" and "1 each" into
+    # "$56.721 each".
+    return " ".join(" ".join(main[0].itertext()).split())
 
 
 # ---- grounding ------------------------------------------------------------
@@ -144,9 +147,10 @@ def ground(raw: dict[str, Any], page: str, url: str) -> tuple[str, Product]:
         p.rating_count = int(count)
     if isinstance(raw.get("currency"), str) and re.fullmatch(r"[A-Z]{3}", raw["currency"].strip()):
         p.currency = raw["currency"].strip()
-    if (st := text("stock_text")) is not None:
+    # Verbatim only: "In stock" must not pass on a page that says "Out of stock".
+    if (st := text("stock_text", True)) is not None:
         p.stock, p.stock_left = stock.from_text(st)
-    if (ct := text("condition_text")) is not None:
+    if (ct := text("condition_text", True)) is not None:
         p.condition = stock.condition_from_text(ct)
     stars = raw.get("stars") if isinstance(raw.get("stars"), dict) else {}
     shown = {}
