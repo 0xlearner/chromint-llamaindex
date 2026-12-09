@@ -316,6 +316,18 @@ grounded model, or the product name ("…, 6 Quart, Black").
   "7-in-1" are no longer taken for model numbers, which had made Instant
   Pot's own "Duo 6QT" page look like a different model.
 
+**Sellers.** Each row shows the main (buy-box) seller and the lowest offer
+from any seller, read from the product page itself:
+- **Amazon:** the buy-box seller ("Focus Camera LLC"), and "New & Used
+  (41) from $169.00" behind "See All Buying Options".
+- **JSON-LD:** an AggregateOffer's `lowPrice` and `offerCount`.
+- **Elsewhere:** the grounded model reads a page's "more sellers from $X"
+  line.
+
+"Cheapest" stays the main offer, the one the buy button gets you. When
+another seller undercuts it, a line says where and from how much, and
+whether that includes used units.
+
 A run on the Bose QuietComfort Headphones (ASIN B0CCZ26B5V, US proxy):
 
 ```
@@ -591,8 +603,10 @@ completes it.
   [variants](#comparing-one-product-across-stores). "Instant Pot Duo
   7-in-1 6 quart" from the home IP: every compared row was a 6 qt, and the
   cheapest was picked among them.
-- [ ] **Seller policy.** Show the main (buy-box) seller and the best offer
-  from any seller, e.g. Amazon's "See All Buying Options".
+- [x] **Seller policy.** Main (buy-box) seller and the lowest offer from any
+  seller per row, from the page itself (Amazon's buy box and "New & Used
+  (N) from $X", JSON-LD AggregateOffer, the model for other stores); a
+  line flags another seller undercutting the cheapest main offer.
 - [ ] **Review pages.** Follow a store's public reviews/Q&A link within the
   per-store page budget and add rating breakdowns and review lines.
 - [ ] **Recipe repair, live.** Exercise stale → repair proposal on a real

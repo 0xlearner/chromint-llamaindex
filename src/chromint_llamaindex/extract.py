@@ -105,6 +105,12 @@ def from_json_ld(page: str, url: str = "") -> Product | None:
                 color=_name(node.get("color")), size=_name(node.get("size")))  # fmt: skip
     p.gtin = next((_name(node.get(k)) for k in ("gtin", "gtin13", "gtin12", "gtin14", "gtin8") if node.get(k)), None)
     offer = _offer(node)
+    offers = node.get("offers") if isinstance(node.get("offers"), list) else [node.get("offers")]
+    priced = [x for o in offers if isinstance(o, dict) and (x := _offer_price(o)) is not None]
+    if isinstance(offer, dict) and offer.get("lowPrice") is not None and _int(offer.get("offerCount")):
+        p.best_offer_price, p.offer_count = _number(offer.get("lowPrice")), _int(offer.get("offerCount"))
+    elif len(priced) > 1:
+        p.best_offer_price, p.offer_count = min(priced), len(priced)
     if offer:
         p.price = _offer_price(offer)
         p.currency = _name(offer.get("priceCurrency"))

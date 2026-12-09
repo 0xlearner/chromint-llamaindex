@@ -252,6 +252,17 @@ class Result:
         pool = sure or good
         return min(pool, key=lambda r: r.product.price) if pool else None
 
+    def cheaper_elsewhere(self, best: StoreRow | None) -> StoreRow | None:
+        """A matched store whose lowest offer from any seller undercuts the
+        cheapest main offer (it may be used or from a marketplace seller)."""
+        cur = self.currency()
+        rows = [r for r in self.offers() if r.product.best_offer_price is not None
+                and (r.product.currency or "USD") == cur and r.variant != "no"]  # fmt: skip
+        low = min(rows, key=lambda r: r.product.best_offer_price, default=None)
+        if low and (best is None or low.product.best_offer_price < best.product.price):
+            return low
+        return None
+
     def to_markdown(self) -> str:
         lines = [f"# {self.query}: prices across stores", ""]
         ident = self.identity
@@ -260,8 +271,8 @@ class Result:
         lines.append(f"Stores for: {self.country.upper()} ({CURRENCY.get(self.country, '?')}). "
                      "Matched on: " + (", ".join(k for k in known if k) or "the name only") + ". "
                      f"Variant wanted: {self.want.describe() if self.want else 'any'}.")
-        lines += ["", "| Store | Brave # | Match | Variant | Price | Condition | Stock | Rating | Seller | Read from | Page |",
-                  "|---|---|---|---|---|---|---|---|---|---|---|"]  # fmt: skip
+        lines += ["", "| Store | Brave # | Match | Variant | Price | Condition | Stock | Rating | Seller | Any seller | Read from | Page |",
+                  "|---|---|---|---|---|---|---|---|---|---|---|---|"]  # fmt: skip
         marks = {"yes": "", "no": " ✗", "unknown": " ?"}
         order = {"exact": 0, "likely": 1, "unsure": 2, "different": 3}
         for r in sorted((r for r in self.rows if r.product), key=lambda r: (order.get(r.match, 4), r.product.price if r.product and r.product.price else 1e12)):
@@ -276,7 +287,7 @@ class Result:
             var = (shown or "-") + (marks[r.variant] if self.want and self.want.any() else "")
             lines.append(
                 f"| {r.store} | {r.brave_position or '-'} | {r.match} ({r.why}) | {var} | {price} | {p.condition or '' if p else ''} "
-                f"| {stock_} | {rating} | {(p.seller or '') if p else ''} | {src} | {r.url} |"
+                f"| {stock_} | {rating} | {(p.seller or '') if p else ''} | {_any_seller(p, cur)} | {src} | {r.url} |"
             )
         best = self.cheapest()
         if best:
@@ -284,6 +295,12 @@ class Result:
             caveat = " (the page doesn't show its variant)" if best.variant == "unknown" else ""
             lines += ["", f"Cheapest new{which}, not out of stock, matched: **{best.store}** at "
                           f"{best.product.price:,.2f} {best.product.currency or 'USD'}{caveat}."]  # fmt: skip
+        cheaper = self.cheaper_elsewhere(best)
+        if cheaper:
+            r = cheaper
+            lines.append(f"From any seller: **{r.store}** lists offers from {r.product.best_offer_price:,.2f} "
+                         f"{r.product.currency or 'USD'} ({_any_seller(r.product, '')}), below the cheapest main "
+                         f"offer; check the seller and condition there.")  # fmt: skip
         wrong = [f"- {r.store}: {r.variant_why}" for r in self.offers() if r.variant == "no"]
         if wrong:
             lines += ["", "Other variants (not compared):", *wrong]
@@ -545,6 +562,15 @@ class Comparison:
                     row.note = row.note or f"{article} {page_type} page with no link to the product"
                 return
             url = nxt
+
+
+def _any_seller(p: Product | None, cur: str) -> str:
+    """'from $169.00 (41 offers, new & used)' for the lowest offer from anyone."""
+    if p is None or p.best_offer_price is None:
+        return ""
+    count = f"{p.offer_count} offers" if p.offer_count else ""
+    extra = ", ".join(x for x in (count, p.best_offer_note) if x)
+    return f"from {cur}{p.best_offer_price:,.2f}" + (f" ({extra})" if extra else "")
 
 
 def _as_url(product: str) -> str | None:

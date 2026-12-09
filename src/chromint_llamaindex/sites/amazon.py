@@ -62,6 +62,9 @@ class AmazonProduct:
     stars: dict[int, int]
     customers_say: str | None
     aspects: list[Aspect]
+    #: The buy-box seller, and "New & Used (35) from $197.99" as (35, 197.99).
+    seller: str | None = None
+    other_offers: tuple[int, float] | None = None
     #: The selected variant, {"color_name": "Black", "size_name": ...}.
     variant: dict[str, str] = field(default_factory=dict)
 
@@ -171,6 +174,8 @@ def parse_product(page: str, url: str = "") -> AmazonProduct | None:
         condition="used" if used_only else "new",
         variant=variant,
         bought_past_month=_one(root, '//*[contains(@id,"social-proofing-faceout-title")]'),
+        seller=_seller(root),
+        other_offers=_other_offers(root),
         deliver_to=_one(root, '//*[@id="glow-ingress-line2"]'),
         rating=rating,
         rating_count=_int(_one(root, '//*[@id="acrCustomerReviewText"]')),
@@ -269,6 +274,21 @@ def to_markdown(p: AmazonProduct, max_quotes: int = 2) -> str:
     return "\n".join(lines)
 
 
+def _seller(root: Any) -> str | None:
+    named = _one(root, '//*[@id="sellerProfileTriggerId"]')
+    if named:
+        return named
+    box = _one(root, '//*[@id="merchantInfoFeature_feature_div" or @id="tabular-buybox"]') or ""
+    m = re.search(r"Sold by\s+(Amazon\.com)", box)
+    return m.group(1) if m else None
+
+
+def _other_offers(root: Any) -> tuple[int, float] | None:
+    text = _one(root, '//*[@id="aod-ingress-link"]') or ""
+    m = re.search(r"\((\d+)\)\s*from\s*\$([\d,]+(?:\.\d+)?)", text)
+    return (int(m.group(1)), float(m.group(2).replace(",", ""))) if m else None
+
+
 def to_product(p: AmazonProduct, url: str) -> Product:
     """As the store-neutral record (the review analysis stays Amazon's own)."""
     rec = Product(
@@ -278,7 +298,10 @@ def to_product(p: AmazonProduct, url: str) -> Product:
         color=p.variant.get("color_name"), size=p.variant.get("size_name"),
         capacity=next((v for k, v in p.variant.items() if k in ("capacity_name", "style_name", "size_name")
                        and re.search(r"\d\s*(gb|tb|qt|quart|oz|ml|l)\b", v, re.I)), None),
-        rating=p.rating, rating_count=p.rating_count, stars=dict(p.stars),
+        rating=p.rating, rating_count=p.rating_count, stars=dict(p.stars), seller=p.seller,
+        offer_count=p.other_offers[0] if p.other_offers else None,
+        best_offer_price=p.other_offers[1] if p.other_offers else None,
+        best_offer_note="new & used" if p.other_offers else None,
         review_snippets=[q for a in p.aspects for q in a.quotes[:1]][:3],
     )  # fmt: skip
     rec.sources = {f: "amazon" for f in FIELDS if getattr(rec, f) is not None}

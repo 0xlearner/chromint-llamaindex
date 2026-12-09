@@ -37,7 +37,8 @@ guess. Use null for anything the page doesn't show. Answer as JSON:
  "condition_text": "<the page's exact condition wording, e.g. 'Refurbished'>",
  "color": "<the selected colour as shown>", "size": "<the selected size as shown>",
  "capacity": "<the selected storage/volume as shown, e.g. 256GB, 6 Quart>",
- "seller": str, "shipping": "<exact shipping wording>",
+ "seller": "<who sells the main offer, e.g. 'Sold by X'>", "shipping": "<exact shipping wording>",
+ "other_offers": "<the page's line about other sellers' offers, e.g. 'New & Used (35) from $197.99'>",
  "rating": "<e.g. 4.6>", "rating_count": "<e.g. 1,234>",
  "features": [up to 8 short feature lines copied from the page],
  "specs": {spec name: value, up to 15},
@@ -120,6 +121,16 @@ def ground(raw: dict[str, Any], page: str, url: str) -> tuple[str, Product]:
 
     p.name, p.brand, p.seller, p.shipping = text("name"), text("brand", True), text("seller"), text("shipping")
     p.color, p.size, p.capacity = text("color"), text("size"), text("capacity")
+    if (other := text("other_offers")) is not None:
+        nums = re.findall(r"\d[\d,]*(?:\.\d+)?", other)
+        count = re.search(r"\((\d+)\)|(\d+)\s+(?:more |other )?(?:sellers|offers|options)", other, re.I)
+        price = re.search(r"\$\s?([\d,]+(?:\.\d+)?)|(?:from|starting at)\s+[^\d]{0,4}([\d,]+(?:\.\d+)?)", other, re.I)
+        if price:
+            p.best_offer_price = float((price.group(1) or price.group(2)).replace(",", ""))
+        if count:
+            p.offer_count = int(count.group(1) or count.group(2))
+        if nums and re.search(r"used|pre-owned|refurb", other, re.I):
+            p.best_offer_note = "incl. used"
     p.model, p.gtin, p.mpn, p.sku = (text(k, True) for k in ("model", "gtin", "mpn", "sku"))
     for name in ("price", "list_price", "rating"):
         n = _number(raw.get(name))

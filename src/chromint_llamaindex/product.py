@@ -15,7 +15,7 @@ FIELDS = (
     "name", "brand", "model", "gtin", "mpn", "sku", "asin",
     "color", "size", "capacity",
     "price", "currency", "list_price", "condition", "stock", "stock_left",
-    "seller", "shipping", "rating", "rating_count",
+    "seller", "shipping", "best_offer_price", "offer_count", "best_offer_note", "rating", "rating_count",
 )  # fmt: skip
 
 
@@ -42,8 +42,14 @@ class Product:
     #: in_stock | out_of_stock | preorder | backorder | unknown
     stock: str | None = None
     stock_left: int | None = None
+    #: The main (buy-box) seller.
     seller: str | None = None
     shipping: str | None = None
+    #: The lowest offer from any seller and how many offers there are
+    #: ("New & Used (35) from $197.99"); the note says what it covers.
+    best_offer_price: float | None = None
+    offer_count: int | None = None
+    best_offer_note: str | None = None
     rating: float | None = None
     rating_count: int | None = None
     #: Share of ratings per star, {5: 69, ...} (percent).
@@ -103,6 +109,9 @@ class Product:
             ("List price", money(self.list_price)), ("Condition", self.condition),
             ("Stock", self.stock and self.stock + (f" ({self.stock_left} left)" if self.stock_left else "")),
             ("Seller", self.seller), ("Shipping", self.shipping),
+            ("Any seller", self.best_offer_price is not None and f"from {money(self.best_offer_price)}"
+             + (f" ({self.offer_count} offers{', ' + self.best_offer_note if self.best_offer_note else ''})"
+                if self.offer_count else "") or None),
             ("Rating", self.rating is not None and f"{self.rating} out of 5"
              + (f" from {self.rating_count:,} ratings" if self.rating_count else "") or None),
         ]  # fmt: skip

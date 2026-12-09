@@ -186,3 +186,27 @@ def test_country_of_url():
     assert country_of_url("https://www.bestbuy.com/site/x") is None
     assert country_of_url("https://www.walmart.com/ip/x/1") is None  # "ip" isn't a country
     assert country_of_url("https://store.example.io/p/1") is None
+
+
+def test_sellers_and_best_offer():
+    from chromint_llamaindex.compare import Result, StoreRow
+
+    agg = ('<script type="application/ld+json">{"@type": "Product", "name": "Acme X", "offers": {"@type": "AggregateOffer",'
+           ' "lowPrice": "79.00", "highPrice": "120.00", "offerCount": 6, "priceCurrency": "USD"}}</script>')  # fmt: skip
+    p = structured(agg)
+    assert (p.price, p.best_offer_price, p.offer_count) == (79.0, 79.0, 6)
+    _, g = llm_extract.ground({"page_type": "product", "seller": "Acme Outlet",
+                               "other_offers": "New & Used (12) from $61.50"},
+                              "Sold by Acme Outlet. New & Used (12) from $61.50", "u")  # fmt: skip
+    assert (g.seller, g.best_offer_price, g.offer_count, g.best_offer_note) == ("Acme Outlet", 61.5, 12, "incl. used")
+
+    def row(store, price, best=None):
+        r = StoreRow(store, store, 1, f"https://{store}/p", match="likely")
+        r.product = Product(url=r.url, name="X", price=price, currency="USD", condition="new", stock="in_stock",
+                            best_offer_price=best, offer_count=12 if best else None, best_offer_note="incl. used")  # fmt: skip
+        return r
+
+    res = Result("X", Identity("X"), rows=[row("a.com", 199.0, best=150.0), row("b.com", 189.0)])
+    assert res.cheapest().store == "b.com" and res.cheaper_elsewhere(res.cheapest()).store == "a.com"
+    md = res.to_markdown()
+    assert "from $150.00 (12 offers, incl. used)" in md and "From any seller: **a.com**" in md
