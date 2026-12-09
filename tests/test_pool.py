@@ -127,3 +127,25 @@ async def test_retrying_transient_only():
 
     with pytest.raises(ValueError):
         await retrying(broken, base=0.001)
+
+
+async def test_browser_reserve_kept_for_render(tmp_path):
+    settings = Settings(judge_mode="heuristic", codiv_api_key=None, sessions_dir=tmp_path)
+    settings.host_interval = 0.0
+    ladder = FetchLadder(settings, Judge(settings))
+    ladder._client = FakeClient(Gauge())
+    browsed = []
+
+    async def fake_browser(url, host, attempts, until=None, wait=0.0):
+        browsed.append(url)
+        v = Verdict(True, "content", None, "heuristic")
+        attempts.append(Attempt("browser", 0.1, 200, v))
+        return Fetched(url, url, 200, PAGE, "text", "text/html", "browser", v, attempts)
+
+    ladder._via_browser = fake_browser
+    ladder.browser_budget, ladder.browser_reserve = 1, 1
+    walled = await ladder.fetch("https://shop.test/walled")  # may not take the reserved visit
+    assert not walled.ok and browsed == [] and "budget" in walled.attempts[-1].error
+    rendered = await ladder.render("https://shop.test/js-price")  # may
+    assert rendered.ok and browsed == ["https://shop.test/js-price"] and ladder.browser_budget == 0
+    await ladder.judge.aclose()

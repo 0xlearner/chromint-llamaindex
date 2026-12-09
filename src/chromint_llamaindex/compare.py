@@ -51,6 +51,8 @@ class Budget:
     pages_per_store: int = 3
     #: Chrome launches for the whole run (the slow, heavy step).
     max_browser: int = 3
+    #: Of those, kept for rendering pages whose price comes by JavaScript.
+    render_reserve: int = 1
     max_bytes: int = 60 << 20
     seconds: float = 180.0
 
@@ -405,6 +407,7 @@ class Comparison:
         self.used: dict[str, Any] = {"pages": 0, "bytes": 0, "browser": 0, "model_reads": 0}
         self._deadline = time.monotonic() + self.budget.seconds
         self.ladder.browser_budget = self.budget.max_browser
+        self.ladder.browser_reserve = min(self.budget.render_reserve, self.budget.max_browser)
         self._want = Want("")
 
     def _take_page(self) -> None:

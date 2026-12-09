@@ -323,13 +323,17 @@ visits left, it then loads the page in the browser:
   seen) and waits up to 10 s for a price to appear in the page's text.
 - **The rendered page** is read again and kept only if it has a price.
   The row's source says "(rendered)".
-- **Limits in practice:**
-  - **Target's** product page renders, but its price service doesn't answer
-    this browser, even over the US proxy; other parts of the page say they
-    "aren't loading" either. Getting through would mean evading its bot
-    checks, which this project doesn't do.
-  - **Costco Same-Day** stays an empty app shell without a delivery
-    location.
+- **One browser visit is held back for this.** A walled store escalating
+  to the browser rarely gets through, while a readable page that only
+  lacks its price usually does.
+- **Live, from a residential connection:**
+  - Target "Instant Pot 6qt Duo Plus": $99.99.
+  - Costco Same-Day "Logitech MX Keyboard and Mouse Combo": $56.72, in
+    stock.
+  - In a full comparison, Target's row came in at $99.99 from the rendered
+    page.
+- **Not through the proxy.** Over the US proxy, Target's page renders but
+  its price service never answers.
 
 **Reviews.** Ratings and review lines come with each store's product page:
 - **Star breakdowns** ("5★ 73% · 4★ 15% …") are read by the grounded
@@ -680,10 +684,10 @@ completes it.
   unsure rows: 58/60 same products accepted (from 55), 0 wrong ones; it may
   not overrule an edition word.
 - [x] **Prices filled in by JavaScript.** A product page with no price is
-  rendered in the browser (within the browser budget), scrolled, and
-  awaited for up to 10 s for a price. This doesn't reach Target (its price
-  service won't answer this browser) or Costco Same-Day (needs a delivery
-  location); see [limits](#comparing-one-product-across-stores).
+  rendered in the browser, scrolled, and awaited for up to 10 s for a
+  price; one browser visit is held back for this. Target ($99.99) and
+  Costco Same-Day ($56.72) read live from a residential IP; Target's price
+  service doesn't answer over the proxy.
 - [ ] **Recipes learn more fields**: stock, condition, shipping, specs.
 - [ ] **Review the 46 judge-eval cases** in `eval/data/review.csv`
   (needs a person).

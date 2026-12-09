@@ -105,6 +105,10 @@ class FetchLadder:
         self.pool = pool or HostPool(s.max_concurrency, s.per_host, s.host_interval)
         #: Browser visits left (None: no cap). Callers with a budget set it.
         self.browser_budget: int | None = None
+        #: Visits of the budget that only `render` may use: a walled page
+        #: escalating to the browser rarely pays off; a readable page
+        #: whose price comes by JavaScript usually does.
+        self.browser_reserve: int = 0
 
     async def __aenter__(self) -> FetchLadder:
         return self
@@ -148,7 +152,7 @@ class FetchLadder:
                 got = await self._via_replay(url, host, attempts)
                 if got is not None and (got.ok or not got.verdict.escalate):
                     return got
-        return await self._browse(url, host, attempts, last)
+        return await self._browse(url, host, attempts, last, reserve=self.browser_reserve)
 
     async def render(self, url: str, until: re.Pattern[str] | None = None, wait: float = 10.0) -> Fetched:
         """Load `url` in the browser even though plain HTTP read it: for
@@ -159,10 +163,10 @@ class FetchLadder:
         return await self._browse(url, urlsplit(url).hostname or "", [], None, until, wait)
 
     async def _browse(self, url: str, host: str, attempts: list[Attempt], last: Fetched | None,
-                      until: re.Pattern[str] | None = None, wait: float = 0.0) -> Fetched:
+                      until: re.Pattern[str] | None = None, wait: float = 0.0, reserve: int = 0) -> Fetched:
         async with self._mint_locks.setdefault(host, asyncio.Lock()):
             if self.browser_budget is not None:
-                if self.browser_budget <= 0:  # the caller's cap on Chrome launches
+                if self.browser_budget <= reserve:  # the caller's cap on Chrome launches
                     attempts.append(Attempt("browser", 0.0, None, None, error="browser budget used up"))
                     return self._unreached(url, last, attempts)
                 self.browser_budget -= 1
