@@ -453,7 +453,15 @@ JSON such as Walmart's `__NEXT_DATA__`. It's data, not code.
   - **Proposals never run.**
 - **Staleness.** If an approved recipe stops finding the price or name on
   a page that has them, the run falls back to the generic steps and
-  marks the recipe stale. A repair proposal then comes up for review.
+  marks the recipe stale. That also archives the site's old samples, so
+  the repair learns only from pages of the changed site. Once there are 3
+  new ones, a repair proposal comes up for review. Approving it replaces
+  the site's test pages. Tried live with a copy of the Walmart recipe
+  broken the way a redesign would: 4 fresh Walmart pages fell back to the
+  model with correct prices, the recipe was marked stale, and the repair
+  relearned `priceInfo.currentPrice.price` and the `<h1>` name (plus the
+  list price).
+- **Rejections** expire after 30 days, in case the site changed.
 
 ### Approved recipes
 
@@ -626,8 +634,10 @@ completes it.
   and a store's own reviews page followed within the page budget when
   linked; see [reviews](#comparing-one-product-across-stores). Most big
   stores load reviews by JavaScript, so this mostly helps brand stores.
-- [ ] **Recipe repair, live.** Exercise stale → repair proposal on a real
-  page; let a rejection expire (30 days) instead of lasting forever.
+- [x] **Recipe repair, live.** Stale → fallback → repair proposal, live on
+  Walmart with a deliberately broken copy of its recipe; old samples are
+  archived on staleness so repairs learn from the changed site; approving
+  a repair replaces its test pages; rejections expire after 30 days.
 - [ ] **Decision model for unsure matches.** Ask System One "same product?"
   for rows the rules leave unsure.
 - [ ] **Prices filled in by JavaScript** (Target, Costco Same-Day): read

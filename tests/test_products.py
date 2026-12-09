@@ -231,3 +231,61 @@ def test_review_link_and_star_grounding():
     assert p.stars == {5: 67, 4: 17, 3: 5, 2: 3, 1: 8} and p.review_snippets == ["Great sound, long battery."]
     _, bad = llm_extract.ground({"page_type": "product", "stars": {"5": "70%", "4": "20%", "3": "10%"}}, text, "u")
     assert bad.stars == {}  # not printed on the page
+
+
+async def test_stale_recipe_repair_cycle(tmp_path, monkeypatch):
+    """An approved recipe stops finding the price after a site change: the
+    page falls back to the model, the recipe is marked stale, old samples
+    are archived, new pages become samples, and a repair is proposed."""
+    from datetime import date, timedelta
+
+    from chromint_llamaindex import productpage
+
+    monkeypatch.setattr(recipes, "PACKAGE_DIR", tmp_path / "pkg")
+    monkeypatch.setattr(recipes, "FIXTURES", tmp_path / "fixtures")
+    work = tmp_path / "work"
+    for s in SAMPLES:
+        recipes.save_sample(s.url, s.html, s.want, "product", work)
+    recipes.propose("shop.test", work)
+    recipes.approve("shop.test", work)
+    approved = recipes.Recipes(tmp_path / "pkg", work)
+
+    def changed(i, price, name):  # the site moved its data
+        data = {"props": {"item": {"label": name, "cost": price}}}
+        return (f'<html><body><script id="__NEXT_DATA__" type="application/json">{json.dumps(data)}</script>'
+                f'<main><h2 class="pname">{name}</h2><b class="cost">${price:,.2f}</b><i>In Stock</i></main></body></html>')  # fmt: skip
+
+    async def fake_extract(html, url, client, title=None):  # the model reads the changed page
+        import re as re_
+
+        name = re_.search(r'class="pname">([^<]+)', html).group(1)
+        price = float(re_.search(r'class="cost">\$([\d.,]+)', html).group(1).replace(",", ""))
+        p = Product(url=url, name=name, price=price, currency="USD", stock="in_stock")
+        p.sources = {"name": "llm", "price": "llm", "currency": "llm", "stock": "llm"}
+        return "product", p
+
+    monkeypatch.setattr(productpage.llm_extract, "extract", fake_extract)
+    kind, p, notes = await productpage.read_product("https://shop.test/p/20", changed(20, 31.0, "Gale Fan G2"),
+                                                    recipes=approved, llm=object())  # fmt: skip
+    assert (kind, p.price, p.sources["price"]) == ("product", 31.0, "llm")
+    assert notes["stale_recipe"] == ["name", "price"] and (work / "stale" / "shop.test.json").exists()
+    assert not list((work / "samples" / "shop.test").glob("*.json"))  # archived
+    assert list((work / "samples" / "shop.test").glob("before-*/*.json"))
+    for i, (n, price) in enumerate([("Hale Lamp H1", 12.5), ("Iris Kettle I3", 44.0), ("Jolt Mouse J7", 19.99)]):
+        recipes.save_sample(f"https://shop.test/p/{30 + i}", changed(30 + i, price, n),
+                            Product(url="", name=n, price=price, currency="USD"), "product", work)  # fmt: skip
+    assert recipes.propose_ready(work, approved) == ["shop.test"]
+    repair = recipes.Recipe.from_yaml((work / "proposed" / "shop.test.yaml").read_text())
+    assert repair.fields["price"]["path"] == "props.item.cost"
+    recipes.approve("shop.test", work)
+    assert len(list((tmp_path / "fixtures" / "shop.test").glob("*.json"))) == 3  # old pages replaced
+    assert not (work / "stale" / "shop.test.json").exists()
+    # A rejection expires after REJECT_DAYS.
+    recipes.save_sample("https://two.test/p/1", SAMPLES[0].html, SAMPLES[0].want, "product", work)
+    for i in (1, 2):
+        recipes.save_sample(f"https://two.test/p/{i + 1}", SAMPLES[i].html, SAMPLES[i].want, "product", work)
+    recipes.reject("two.test", work)
+    assert "two.test" not in recipes.propose_ready(work, recipes.Recipes(tmp_path / "pkg", work))
+    old = (date.today() - timedelta(days=recipes.REJECT_DAYS + 1)).isoformat()
+    (work / "rejected" / "two.test").write_text(old)
+    assert "two.test" in recipes.propose_ready(work, recipes.Recipes(tmp_path / "pkg", work))

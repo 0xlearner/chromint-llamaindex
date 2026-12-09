@@ -57,6 +57,8 @@ READ = {
 #: Fields a recipe learns (currency is learned as a constant).
 LEARN = ("name", "brand", "model", "gtin", "mpn", "sku", "price", "list_price",
          "stock", "condition", "seller", "rating", "rating_count")  # fmt: skip
+#: Days a rejected site isn't proposed again.
+REJECT_DAYS = 30
 #: Without these an applied recipe is considered broken (stale).
 REQUIRED = ("name", "price")
 
@@ -227,9 +229,19 @@ class Recipes:
         return r if r and r.matches(url) else None
 
     def mark_stale(self, recipe: Recipe, url: str, missing: list[str]) -> None:
+        """Note that `recipe` missed fields on a page that has them. The
+        first time, the site's samples are archived: a repair must learn
+        from pages of the changed site, not from the old ones."""
         path = self.work / "stale" / f"{recipe.host}.json"
+        first = not path.exists()
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"url": url, "missing": missing, "on": date.today().isoformat()}))
+        d = self.work / "samples" / recipe.host
+        if first and d.exists():
+            old = d / f"before-{date.today().isoformat()}"
+            old.mkdir(exist_ok=True)
+            for f in list(d.glob("*.json")) + list(d.glob("*.html.gz")):
+                f.rename(old / f.name)
 
 
 # ---- learning a recipe ----------------------------------------------------
@@ -486,6 +498,8 @@ def approve(host: str, work: Path = WORK) -> Path:
     target = PACKAGE_DIR / f"{host}.yaml"
     target.write_text(recipe.to_yaml())
     fixtures = FIXTURES / host
+    if fixtures.exists():  # a repair replaces the pages the old recipe was checked on
+        shutil.rmtree(fixtures)
     fixtures.mkdir(parents=True, exist_ok=True)
     for s in samples(host, work):
         k = _key(s.url)
@@ -516,8 +530,12 @@ def propose_ready(work: Path = WORK, approved: Recipes | None = None) -> list[st
         stale = (work / "stale" / f"{host}.json").exists()
         if (host in approved.by_host and not stale) or (work / "proposed" / f"{host}.yaml").exists():
             continue
-        if (work / "rejected" / host).exists() and not stale:
-            continue
+        rejected = work / "rejected" / host
+        if rejected.exists() and not stale:
+            on = date.fromisoformat(rejected.read_text().strip() or date.today().isoformat())
+            if (date.today() - on).days < REJECT_DAYS:
+                continue
+            rejected.unlink()  # a rejection expires: the site may have changed
         if len(list(d.glob("*.json"))) >= 3 and propose(host, work):
             made.append(host)
     return made
@@ -614,7 +632,7 @@ def _review(host: str, work: Path, decision: str | None) -> None:
         print(f"Approved: {approve(host, work)} (fixtures in {FIXTURES / host}). Commit when ready.")
     elif decision == "r":
         reject(host, work)
-        print(f"Rejected; {host} won't be proposed again unless its recipe goes stale.")
+        print(f"Rejected; {host} won't be proposed again for {REJECT_DAYS} days, unless its recipe goes stale.")
     else:
         print("Skipped; the proposal stays.")
 
