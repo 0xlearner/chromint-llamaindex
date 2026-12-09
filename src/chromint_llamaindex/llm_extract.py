@@ -40,6 +40,7 @@ guess. Use null for anything the page doesn't show. Answer as JSON:
  "seller": "<who sells the main offer, e.g. 'Sold by X'>", "shipping": "<exact shipping wording>",
  "other_offers": "<the page's line about other sellers' offers, e.g. 'New & Used (35) from $197.99'>",
  "rating": "<e.g. 4.6>", "rating_count": "<e.g. 1,234>",
+ "stars": {"5": "<share or count of 5-star ratings as printed>", "4": ..., "3": ..., "2": ..., "1": ...},
  "features": [up to 8 short feature lines copied from the page],
  "specs": {spec name: value, up to 15},
  "review_snippets": [up to 3 short customer-review sentences copied verbatim]}
@@ -147,6 +148,16 @@ def ground(raw: dict[str, Any], page: str, url: str) -> tuple[str, Product]:
         p.stock, p.stock_left = stock.from_text(st)
     if (ct := text("condition_text")) is not None:
         p.condition = stock.condition_from_text(ct)
+    stars = raw.get("stars") if isinstance(raw.get("stars"), dict) else {}
+    shown = {}
+    for k, v in stars.items():
+        n = _number(v)
+        if str(k).strip()[:1] in "12345" and n is not None and _number_on_page(n, page):
+            shown[int(str(k).strip()[0])] = n
+    if len(shown) >= 3:  # a breakdown, not a stray number
+        total = sum(shown.values())
+        as_pct = all(v <= 100 for v in shown.values()) and 95 <= total <= 105
+        p.stars = {s: round(v if as_pct else 100 * v / total) for s, v in sorted(shown.items(), reverse=True)} if total else {}
     p.features = [f for f in raw.get("features") or [] if isinstance(f, str) and _words_on_page(f, norm, 0.8)][:8]
     p.specs = {
         str(k): str(v) for k, v in (raw.get("specs") or {}).items()

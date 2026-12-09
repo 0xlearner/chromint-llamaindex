@@ -19,6 +19,7 @@ from lxml import html as lxml_html
 
 from .. import stock
 from ..product import FIELDS, Product
+from ..variant import size_of
 
 _ASIN_PATH = re.compile(r"/(?:dp|gp/product|gp/aw/d)/([A-Z0-9]{10})(?:[/?]|$)")
 _MENTIONS = re.compile(r"([\d,]+) customers mention [^,]+, ([\d,]+) positive, ([\d,]+) negative")
@@ -295,7 +296,8 @@ def to_product(p: AmazonProduct, url: str) -> Product:
         url=url, name=p.title, brand=p.brand, asin=p.asin, price=p.price,
         currency={"$": "USD"}.get(p.currency or "", p.currency), list_price=p.list_price,
         condition=p.condition, stock=p.stock_status, stock_left=p.stock_left,
-        color=p.variant.get("color_name"), size=p.variant.get("size_name"),
+        color=p.variant.get("color_name"),
+        size=size_of(p.variant.get("size_name")) or (p.variant.get("size_name") if len(p.variant.get("size_name") or "") <= 12 else None),
         capacity=next((v for k, v in p.variant.items() if k in ("capacity_name", "style_name", "size_name")
                        and re.search(r"\d\s*(gb|tb|qt|quart|oz|ml|l)\b", v, re.I)), None),
         rating=p.rating, rating_count=p.rating_count, stars=dict(p.stars), seller=p.seller,

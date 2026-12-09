@@ -210,3 +210,24 @@ def test_sellers_and_best_offer():
     assert res.cheapest().store == "b.com" and res.cheaper_elsewhere(res.cheapest()).store == "a.com"
     md = res.to_markdown()
     assert "from $150.00 (12 offers, incl. used)" in md and "From any seller: **a.com**" in md
+
+
+def test_review_link_and_star_grounding():
+    from chromint_llamaindex.compare import _review_link
+
+    html = ('<a href="#reviews">4.6 (1,204 reviews)</a><a href="/reviews/write/123">Write a review</a>'
+            '<a href="/login?next=/reviews/123">Sign in to see reviews</a><a href="https://other.test/reviews/1">x</a>'
+            '<a href="/site/reviews/acme-x200/123">See all customer reviews</a>')  # fmt: skip
+    assert _review_link(html, "https://shop.test/p/acme-x200/123", set()) == "https://shop.test/site/reviews/acme-x200/123"
+    assert _review_link('<a href="#reviews">Reviews</a>', "https://shop.test/p/1", set()) is None
+    store_reviews = '<a href="/review/customer/">Customer reviews</a>'  # the store's, not the product's
+    assert _review_link(store_reviews, "https://shop.test/dyson-v15-detect", set()) is None
+    dyson = '<a href="/vacuum-cleaners/cordless/v15/reviews">Reviews</a>'
+    assert _review_link(dyson, "https://d.test/vacuum-cleaners/cordless/v15/detect-yellow", set()) == \
+        "https://d.test/vacuum-cleaners/cordless/v15/reviews"
+    text = "5 stars 812 4 stars 201 3 stars 64 2 stars 31 1 star 96 Great sound, long battery."
+    _, p = llm_extract.ground({"page_type": "product", "stars": {"5": "812", "4": "201", "3": "64", "2": "31", "1": "96"},
+                               "review_snippets": ["Great sound, long battery."]}, text, "u")  # fmt: skip
+    assert p.stars == {5: 67, 4: 17, 3: 5, 2: 3, 1: 8} and p.review_snippets == ["Great sound, long battery."]
+    _, bad = llm_extract.ground({"page_type": "product", "stars": {"5": "70%", "4": "20%", "3": "10%"}}, text, "u")
+    assert bad.stars == {}  # not printed on the page

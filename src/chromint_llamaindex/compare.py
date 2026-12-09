@@ -216,6 +216,8 @@ class StoreRow:
     #: Is this the wanted variant? yes | no | unknown (the page doesn't say).
     variant: str = "yes"
     variant_why: str = ""
+    #: The store's reviews page, when it added star counts or review lines.
+    reviews_url: str | None = None
 
 
 @dataclass
@@ -295,12 +297,23 @@ class Result:
             caveat = " (the page doesn't show its variant)" if best.variant == "unknown" else ""
             lines += ["", f"Cheapest new{which}, not out of stock, matched: **{best.store}** at "
                           f"{best.product.price:,.2f} {best.product.currency or 'USD'}{caveat}."]  # fmt: skip
+        reviewed = [r for r in self.offers() if r.product.stars or r.product.review_snippets]
+        if reviewed:
+            lines += ["", "Ratings and reviews at each store:"]
+            for r in reviewed:
+                p = r.product
+                stars = " · ".join(f"{s}★ {v}%" for s, v in p.stars.items()) if p.stars else ""
+                quotes = " ".join(f'"{q[:140]}"' for q in p.review_snippets[:2])
+                where = f" (from its reviews page {r.reviews_url})" if r.reviews_url else ""
+                lines.append(f"- {r.store}: {stars} {quotes}".rstrip() + where)
         cheaper = self.cheaper_elsewhere(best)
         if cheaper:
             r = cheaper
-            lines.append(f"From any seller: **{r.store}** lists offers from {r.product.best_offer_price:,.2f} "
-                         f"{r.product.currency or 'USD'} ({_any_seller(r.product, '')}), below the cheapest main "
-                         f"offer; check the seller and condition there.")  # fmt: skip
+            p = r.product
+            what = ", ".join(x for x in (f"{p.offer_count} offers" if p.offer_count else "", p.best_offer_note) if x)
+            lines.append(f"From any seller: **{r.store}** lists offers from {p.best_offer_price:,.2f} "
+                         f"{p.currency or 'USD'}{f' ({what})' if what else ''}, below the cheapest main offer; "
+                         f"check the seller and condition there.")  # fmt: skip
         wrong = [f"- {r.store}: {r.variant_why}" for r in self.offers() if r.variant == "no"]
         if wrong:
             lines += ["", "Other variants (not compared):", *wrong]
@@ -513,6 +526,41 @@ class Comparison:
                     by_host[host] = row
         return sorted(by_host.values(), key=lambda r: r.brave_position or 99)
 
+    async def _reviews(self, row: StoreRow, page: str, url: str, llm: Any, tried: set[str]) -> None:
+        """Within the store's page budget, read its public reviews page for
+        what the product page lacked (star breakdown, review lines)."""
+        p = row.product
+        if (p is None or llm is None or amazon.is_product_url(url) or row.pages >= self.budget.pages_per_store
+                or (p.stars and p.review_snippets)):  # fmt: skip
+            return
+        link = _review_link(page, url, tried)
+        if link is None:
+            return
+        tried.add(link)
+        try:
+            f = await self._fetch(link)
+        except _Stop:
+            return
+        row.pages += 1
+        if f is None or not f.ok:
+            return
+        got = await llm_extract.extract(f.html, f.final_url, llm)
+        self.used["model_reads"] += 1
+        if got is None:
+            return
+        read = got[1]
+        before = (bool(p.stars), len(p.review_snippets))
+        for name in ("stars", "review_snippets"):
+            if not getattr(p, name) and getattr(read, name):
+                setattr(p, name, getattr(read, name))
+                p.sources[name] = "reviews page"
+        for name in ("rating", "rating_count"):
+            if getattr(p, name) is None and getattr(read, name) is not None:
+                setattr(p, name, getattr(read, name))
+                p.sources[name] = "reviews page"
+        if (bool(p.stars), len(p.review_snippets)) != before:
+            row.reviews_url = f.final_url
+
     async def _visit(self, row: StoreRow, ident: Identity | None, llm: Any) -> None:
         url, tried = row.url, set()
         for _ in range(self.budget.pages_per_store):
@@ -552,6 +600,7 @@ class Comparison:
                 if row.match in ("exact", "likely"):
                     row.variant, row.variant_why = self._want.check(product) if ident else ("yes", "")
                     if row.variant != "no":
+                        await self._reviews(row, f.html, f.final_url, llm, tried)
                         return
             # A listing, or the wrong product/variant: try the best link on the page.
             want = self._want if ident and self._want.any() else None
@@ -564,11 +613,48 @@ class Comparison:
             url = nxt
 
 
+REVIEW_LINK = re.compile(r"review|rating", re.I)
+
+
+def _review_link(page: str, base: str, tried: set[str]) -> str | None:
+    """The store's own reviews page for this product: a same-site link that
+    says reviews in its text or path; not an on-page anchor or a sign-in."""
+    try:
+        root = lxml_html.document_fromstring(page)
+    except Exception:
+        return None
+    host, here = urlsplit(base).hostname, base.split("#")[0]
+    # This product's reviews, not the store's ("/review/customer/"): the link
+    # must share a piece of the product page's path ("/v15/" -> "/v15/reviews").
+    generic = {"product", "products", "shop", "item", "items", "www", "html", "reviews", "review", "ratings"}
+    mine = {t for t in re.split(r"[/_.-]+", urlsplit(base).path.lower()) if len(t) >= 3 and t not in generic}
+    best: tuple[int, str] | None = None
+    for a in root.xpath("//a[@href]"):
+        raw = a.get("href") or ""
+        if raw.startswith("#"):
+            continue
+        href = urljoin(base, raw).split("#")[0]
+        parts = urlsplit(href)
+        if parts.hostname != host or href == here or href in tried or NO_FOLLOW.search(href):
+            continue
+        if re.search(r"write|submit|create|add-review|helpful|report", href + a.text_content(), re.I):
+            continue  # writing or voting on reviews, not reading them
+        if not mine & set(re.split(r"[/_.-]+", parts.path.lower())):
+            continue
+        text = " ".join(a.text_content().split())
+        score = 2 * bool(REVIEW_LINK.search(parts.path)) + bool(REVIEW_LINK.search(text))
+        if score and (best is None or score > best[0]):
+            best = (score, href)
+    return best[1] if best and best[0] >= 2 else None
+
+
 def _any_seller(p: Product | None, cur: str) -> str:
     """'from $169.00 (41 offers, new & used)' for the lowest offer from anyone."""
     if p is None or p.best_offer_price is None:
         return ""
-    count = f"{p.offer_count} offers" if p.offer_count else ""
+    if (p.offer_count or 0) <= 1 and p.price is not None and p.best_offer_price >= p.price:
+        return ""  # just the main offer again
+    count = f"{p.offer_count} offer{'s' if p.offer_count != 1 else ''}" if p.offer_count else ""
     extra = ", ".join(x for x in (count, p.best_offer_note) if x)
     return f"from {cur}{p.best_offer_price:,.2f}" + (f" ({extra})" if extra else "")
 

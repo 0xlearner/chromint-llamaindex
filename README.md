@@ -316,6 +316,21 @@ grounded model, or the product name ("…, 6 Quart, Black").
   "7-in-1" are no longer taken for model numbers, which had made Instant
   Pot's own "Duo 6QT" page look like a different model.
 
+**Reviews.** Ratings and review lines come with each store's product page:
+- **Star breakdowns** ("5★ 73% · 4★ 15% …") are read by the grounded
+  model and only kept if the page prints them.
+- **A store's reviews page** is followed when the product page lacks a
+  breakdown or review lines and the store has page budget left. The link
+  has to be this product's reviews: it must share part of the product's
+  path, which rules out a store's own `/review/customer/` testimonials.
+  It never goes to "write a review" or sign-in pages.
+- **In practice** few stores link a reviews page in their HTML. Dyson
+  (`/v15/reviews`) and Sony (`…/reviews-ratings`) do. Best Buy and
+  Walmart load reviews by JavaScript from an on-page tab. Even Dyson's
+  reviews page holds only the breakdown, not the review text.
+- Amazon's full reviews need a sign-in, so Amazon is skipped; its parser
+  reads the AI summary, the aspects and the breakdown.
+
 **Sellers.** Each row shows the main (buy-box) seller and the lowest offer
 from any seller, read from the product page itself:
 - **Amazon:** the buy-box seller ("Focus Camera LLC"), and "New & Used
@@ -607,8 +622,10 @@ completes it.
   seller per row, from the page itself (Amazon's buy box and "New & Used
   (N) from $X", JSON-LD AggregateOffer, the model for other stores); a
   line flags another seller undercutting the cheapest main offer.
-- [ ] **Review pages.** Follow a store's public reviews/Q&A link within the
-  per-store page budget and add rating breakdowns and review lines.
+- [x] **Review pages.** Star breakdowns read from product pages (grounded),
+  and a store's own reviews page followed within the page budget when
+  linked; see [reviews](#comparing-one-product-across-stores). Most big
+  stores load reviews by JavaScript, so this mostly helps brand stores.
 - [ ] **Recipe repair, live.** Exercise stale → repair proposal on a real
   page; let a rejection expire (30 days) instead of lasting forever.
 - [ ] **Decision model for unsure matches.** Ask System One "same product?"
