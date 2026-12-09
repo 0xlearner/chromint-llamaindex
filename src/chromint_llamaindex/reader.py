@@ -24,7 +24,8 @@ from llama_index.core.schema import Document
 from . import sites
 from .sites import brave
 from .config import Settings
-from .extract import product_facts
+from .productpage import read_offline
+from .recipes import Recipes
 from .judge import Observed
 from .ladder import Fetched, FetchLadder
 
@@ -40,6 +41,17 @@ BLOCKED_AS = {
     "not_found": "a not-found page",
     "error": "an error page",
 }
+
+
+_RECIPES: Recipes | None = None
+
+
+def _recipes() -> Recipes:
+    """The approved recipes, loaded once."""
+    global _RECIPES
+    if _RECIPES is None:
+        _RECIPES = Recipes()
+    return _RECIPES
 
 
 def to_document(f: Fetched) -> Document:
@@ -63,7 +75,10 @@ def to_document(f: Fetched) -> Document:
         if parsed is not None:  # a site parser keeps what a generic render loses
             text, facts = parsed
         else:
-            text, facts = f.markdown, product_facts(f.html)
+            product, recipe = read_offline(f.final_url, f.html, _recipes())
+            text, facts = f.markdown, product.metadata() if product else {}
+            if recipe is not None:
+                facts["parser"] = f"recipe:{recipe.host}"
         metadata.update(facts)
     else:
         reason = v.reason if v else "no response"
@@ -114,6 +129,11 @@ class ChromintWebReader(BaseReader):
         if self._ladder is not None:
             await self._ladder.aclose()
             self._ladder = None
+
+    def ladder(self) -> FetchLadder:
+        if self._ladder is None:
+            self._ladder = FetchLadder(self.settings)
+        return self._ladder
 
     async def aload_data(self, urls: str | list[str]) -> list[Document]:  # type: ignore[override]
         urls = [urls] if isinstance(urls, str) else list(dict.fromkeys(urls))

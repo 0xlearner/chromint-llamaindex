@@ -94,3 +94,10 @@ def test_site_registry(us):
     assert "| Value for money | mixed | 847 | 357 (42%) | 490 |" in text
     assert len(text) < 8_000  # compact enough to hand an agent whole
     assert sites.parse("https://example.com/", "<html></html>") is None
+
+
+def test_no_featured_offer():
+    page_ = '<span id="productTitle">X</span><div id="buybox">No featured offers available</div>'
+    p = amazon.parse_product(page_, "https://www.amazon.com/dp/B000000002")
+    assert (p.price, p.availability) == (None, "No featured offers available")
+    assert "no featured offer" in amazon.to_markdown(p)

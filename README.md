@@ -260,6 +260,127 @@ doesn't, so the column usually reads "not stated" and the store page (or
 Amazon's parser) has the answer. Cloaked `/go/v1/` links resolve with one 142-byte
 302 each. Refusals are reported and never solved.
 
+## Comparing one product across stores
+
+`compare_product` (an agent tool, or `compare.Comparison` in code) answers
+"where is this cheapest, and is it the same thing?" from each store's own
+product page, not from search snippets:
+
+1. **Pin down the product.** An ASIN or a product URL is read first and
+   becomes the reference (brand, identifiers, a short search name). A name
+   is used as given.
+2. **Find stores.** Brave searches for "<product>" and "<product> price".
+   That gives one candidate per site, in Brave's order. Review sites,
+   forums and price trackers are left out.
+3. **Read each store**, at most 3 pages each. The first is the result page.
+   If that's a search page, a category or the wrong variant, the crawler
+   follows the link on it that names the model. It never follows sign-in,
+   cart or account links, and it obeys robots.txt.
+4. **Match.** `exact` means the same GTIN or MPN. `likely` means the same
+   brand and model number, or the name when there's no model number.
+   `different` (another model or brand) is dropped. `unsure` is kept and
+   flagged, e.g. when the name adds an edition word like "Ultra", "Pro" or
+   "2nd Gen" that the product didn't have.
+5. **Extract** into one product record (`product.py`): name, brand,
+   identifiers, price, list price, condition, stock (and units left),
+   seller, shipping, rating and count, features, specs and review lines.
+   The cheapest step that works wins:
+
+   Amazon's parser → a reviewed site recipe → JSON-LD, microdata,
+   OpenGraph → a model reading the page text
+
+   The model is asked only while the name, price or stock is still
+   missing. Its answers are **grounded**: a value is kept only if the page
+   prints it (prices and counts in any usual format, names by most of
+   their words, quotes verbatim). Each field records which step supplied
+   it.
+
+A run on the Bose QuietComfort Headphones (ASIN B0CCZ26B5V, US proxy):
+
+```
+| Store    | Brave # | Match                       | Price   | Condition | Stock             | Rating        | Seller   | Read from |
+| Amazon   | -       | exact (the product you gave)| not on page |       | unknown           | 4.5★ (23,374) |          | amazon    |
+| Best Buy | 5       | likely (name matches)       | $189.00 | new       | in_stock          | 4.7★ (4,085)  | Best Buy | json-ld   |
+| Walmart  | 14      | likely (name matches)       | $199.99 | open_box  | in_stock (1 left) | 4.5★ (4,947)  |          | llm       |
+| Verizon  | 12      | likely (name matches)       | $359.99 |           |                   | 4.5★ (1,400)  |          | llm       |
+| Dell     | 5       | unsure (name adds 2nd, gen) | $219.00 |           |                   | 5.0★          | Dell     | json-ld   |
+| Costco   | 3       | unsure (name adds 2nd, gen) | $319.99 | new       | in_stock          |               |          | json-ld   |
+Cheapest new, not out of stock, matched: Best Buy at 189.00 USD.
+Used: 9 pages, 2 browser visits, 10.1 MB, 120 s, 6 model reads.
+```
+
+Dell and Costco sell the newer 2nd Gen, and the match says so instead of
+comparing it. Walmart's lower price is an open-box unit. Amazon's page
+had no featured offer at the time, only "See All Buying Options".
+
+**Budgets.** Defaults: 8 stores, 3 pages each (24 at most), 3 browser
+visits, 60 MB and 180 s per run. When a limit is hit, the run returns
+what it has, plus a "Not compared" list saying why for each store
+(robots.txt, a wall, the budget). On 85 product pages gathered from Brave
+results, structured data alone gave a price on 46.
+
+**Where you search from matters.** Brave localizes results to the IP even
+with a US country cookie, and Amazon hides its price outside its delivery
+area. For US prices, run with the US proxy (`CHROMINT_USE_PROXY=1`).
+
+### Site recipes: learned, then reviewed
+
+When a site needed the model to read the name or price, its product pages
+are kept as samples in `.recipes/samples/`, which is not committed. Once a
+site has 3 or more, a **recipe** is proposed. That's a small YAML file
+saying where each field sits: an XPath, or a path into the page's embedded
+JSON such as Walmart's `__NEXT_DATA__`. It's data, not code.
+
+- **Learning.** For each field, it collects candidate locators from the
+  samples, scores them by how many pages they read right (at least 75%),
+  and breaks ties in favour of a typed value, a stable anchor (an id,
+  `data-testid` or `itemprop`) and a short path. A field is kept only if
+  it also reads a page the recipe wasn't built from. The extractor's own
+  values are sometimes wrong (a model reading "44.5K ratings" as 44).
+  Voting outvotes them, and the report shows every disagreement.
+- **Review** (`python -m chromint_llamaindex.recipes review HOST`). It shows
+  each field's locator and value on every sample (✓ or ✗), where the value
+  sits on the page, and what wasn't learned and why.
+  - **Approve** moves the recipe to `sites/recipes/` and its pages to
+    `tests/fixtures/recipes/`, where `tests/test_recipes.py` checks them.
+    You commit it.
+  - **Reject** keeps the site from being proposed again.
+  - **Proposals never run.**
+- **Staleness.** If an approved recipe stops finding the price or name on
+  a page that has them, the run falls back to the generic steps and
+  marks the recipe stale. A repair proposal then comes up for review.
+
+### Approved recipes
+
+| Site | Pages | Fields | Reads from | Reviewed |
+|---|---|---|---|---|
+| www.walmart.com | `/ip/…` product pages | name, brand, price, rating, review count, currency | the `<h1>` and `__NEXT_DATA__` | 2026-12-09, 6 sample pages |
+
+**Walmart** was the first recipe through the whole loop:
+- **Samples:** 2 pages saved by comparison runs (Walmart needed the
+  model), and 4 more from `recipes sample`, which follows sibling product
+  links on the same site.
+- **The recipe:** the proposal read all 6 pages right, including the one
+  it wasn't built from. It reads the price from `priceInfo.currentPrice`,
+  not from a promotional sentence that also contains it.
+- **The extractor was wrong, not the recipe.** The model's review counts
+  were off on some pages (44 for "44.5K"), and the recipe reads the exact
+  `totalReviewCount` (44,571).
+- **Not learned:** stock and condition, because the samples disagreed.
+  The model still fills those for Walmart pages.
+- **Effect:** a Walmart product page now needs no model call for its name
+  or price. That's faster, free, and exact.
+
+`tests/test_recipes.py` checks every approved recipe against the pages it
+was reviewed with, so a recipe edit that breaks a field fails the tests.
+
+```
+python -m chromint_llamaindex.recipes list
+python -m chromint_llamaindex.recipes sample URL     # URL + 3 sibling product pages
+python -m chromint_llamaindex.recipes propose HOST
+python -m chromint_llamaindex.recipes review HOST    # --approve / --reject to skip the prompt
+```
+
 ## Findings worth knowing
 
 - **A minted session can hurt.** Amazon walls requests that replay the
@@ -295,7 +416,7 @@ cp .env.example .env    # then fill it in
 | Variable | |
 |---|---|
 | `CODIV_API_KEY` | codiv.ai key for the decision model (free tier). Without it, rules only. |
-| `DEEPSEEK_API_KEY` | the agent's LLM. `DEEPSEEK_MODEL` overrides the model (default `deepseek-flash`). |
+| `DEEPSEEK_API_KEY` | the agent's LLM. `DEEPSEEK_MODEL` overrides the model (default `deepseek-flash`); `EXTRACT_MODEL` the one that reads product pages (same default). |
 | `CHROMINT_PROXY` | `http://user:pass@host:port`. Used only with `CHROMINT_USE_PROXY=1`. |
 | `CHROMINT_OS` | the HTTP identity's OS (default: the host's). |
 | `JUDGE_MODE` | `auto` (default), `decider` or `heuristic`. |
@@ -322,6 +443,7 @@ async with ChromintWebReader() as reader:
 | `examples/value_agent.py "question"` | the agent, with each tool call and how each page was fetched |
 | `examples/ladder_trace.py [URL ...]` | which rung got each page, and the judge's verdict |
 | `examples/reader_demo.py [URL ...]` | the Documents and their metadata |
+| `examples/compare.py "product"` | one product across stores, with budgets |
 | `examples/judge_eval.py` | rules vs decision model on 12 pages, quickly |
 | `eval/evaluate.py` | the full judge eval (see above) |
 
@@ -357,5 +479,7 @@ Tests (offline, on saved fixtures): `.venv/bin/python -m pytest -q`.
 ## Scope
 
 A showcase, not a service. Out of scope on purpose: captcha solving and
-clicking through challenges, logged-in scraping, and crawling (no link
-following, no robots.txt handling, no persistent queue).
+clicking through challenges, logged-in scraping, and open-ended crawling.
+Link following exists only inside `compare_product`: a few pages per store,
+under a fixed budget, toward one product, obeying robots.txt. Generated
+recipes never run before a person approves them.

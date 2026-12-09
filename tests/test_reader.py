@@ -33,12 +33,12 @@ def test_product_facts_from_json_ld():
     assert product_facts(PAGE) == {
         "product_name": "Sony WH-1000XM5",
         "product_brand": "Sony",
-        "product_sku": "4548736132597",
+        "product_gtin": "4548736132597",
         "product_price": 1298.0,
         "product_currency": "USD",
         "product_stock": "in_stock",
         "product_rating": 4.4,
-        "product_rating_count": 1520.0,
+        "product_rating_count": 1520,
     }
     assert product_facts("<html><body>no data</body></html>") == {}
 

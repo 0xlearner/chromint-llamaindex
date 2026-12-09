@@ -44,4 +44,31 @@ def from_text(text: str | None) -> tuple[str | None, int | None]:
     for pattern, status in _TEXT:
         if re.search(pattern, lower):
             return status, left
-    return "unknown", left
+    return ("in_stock" if left else "unknown"), left
+
+
+#: Offer condition: new | used | refurbished | open_box | damaged.
+_CONDITION_SCHEMA = {
+    "newcondition": "new", "usedcondition": "used",
+    "refurbishedcondition": "refurbished", "damagedcondition": "damaged",
+}  # fmt: skip
+_CONDITION_TEXT = [
+    (r"open[- ]box", "open_box"),
+    (r"renewed|refurbished|reconditioned", "refurbished"),
+    (r"\bused\b|pre-?owned|second[- ]hand", "used"),
+    (r"\bdamaged\b", "damaged"),
+    (r"\bnew\b|brand[- ]new|sealed", "new"),
+]
+
+
+def condition_from_schema(value: object) -> str | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return _CONDITION_SCHEMA.get(value.rsplit("/", 1)[-1].strip().lower())
+
+
+def condition_from_text(text: str | None) -> str | None:
+    if not text:
+        return None
+    lower = text.lower()
+    return next((c for pattern, c in _CONDITION_TEXT if re.search(pattern, lower)), None)

@@ -1,0 +1,166 @@
+import json
+
+import pytest
+
+from chromint_llamaindex import llm_extract, recipes
+from chromint_llamaindex.compare import Identity, _best_link, model_tokens
+from chromint_llamaindex.extract import structured
+from chromint_llamaindex.product import Product
+from chromint_llamaindex.productpage import read_offline
+
+
+# ---- grounding ----
+
+PAGE_TEXT = ("Acme X200 Wireless Headphones by Acme. Now $1,299.99 Was $1,499.00. Only 3 left in stock. "
+             "Refurbished. 4.6 out of 5 stars, 12.3K ratings. Battery lasts 30 hours.")  # fmt: skip
+
+
+def test_grounding_keeps_what_the_page_shows():
+    raw = {"page_type": "product", "name": "Acme X200 Wireless Headphones", "brand": "Acme",
+           "price": "$1,299.99", "list_price": "$1,499.00", "currency": "USD", "stock_text": "Only 3 left in stock",
+           "condition_text": "Refurbished", "rating": "4.6", "rating_count": "12.3K",
+           "features": ["Battery lasts 30 hours"]}  # fmt: skip
+    kind, p = llm_extract.ground(raw, PAGE_TEXT, "u")
+    assert kind == "product"
+    assert (p.price, p.list_price, p.rating, p.rating_count) == (1299.99, 1499.0, 4.6, 12300)
+    assert (p.stock, p.stock_left, p.condition) == ("in_stock", 3, "refurbished")
+    assert p.sources["price"] == "llm" and p.features == ["Battery lasts 30 hours"]
+
+
+def test_grounding_drops_what_it_made_up():
+    raw = {"page_type": "product", "name": "Acme Z9 Pro Max", "price": "$999.00", "gtin": "0123456789012",
+           "rating": "9.5", "stock_text": "In stock at 40 stores", "review_snippets": ["Best purchase ever!"]}  # fmt: skip
+    _, p = llm_extract.ground(raw, PAGE_TEXT, "u")
+    assert (p.name, p.price, p.gtin, p.rating, p.stock) == (None, None, None, None, None)
+    assert p.review_snippets == [] and "price" not in p.sources
+
+
+# ---- structured data ----
+
+LD_PAGE = """<html><head><script type="application/ld+json">{"@type": "ProductGroup", "name": "Acme X200",
+"brand": "Acme", "hasVariant": [{"@type": "Product", "sku": "X200-B", "gtin13": "0001112223334",
+"offers": {"@type": "Offer", "price": "199.00", "priceCurrency": "USD", "availability": "https://schema.org/OutOfStock",
+"itemCondition": "https://schema.org/UsedCondition", "seller": {"@type": "Organization", "name": "ShopCo"}}}]}</script>
+</head><body><div itemscope itemtype="https://schema.org/Product"><nav itemscope itemtype="https://schema.org/BreadcrumbList">
+<span itemprop="name">Home</span></nav><h1 itemprop="name">Acme X200 headphones</h1>
+<div itemprop="aggregateRating" itemscope itemtype="https://schema.org/AggregateRating">
+<span itemprop="ratingValue">4.2</span><span itemprop="reviewCount">88</span></div></div></body></html>"""
+
+
+def test_structured_variants_microdata_and_scopes():
+    p = structured(LD_PAGE, "u")
+    assert (p.name, p.brand, p.sku, p.gtin, p.price) == ("Acme X200", "Acme", "X200-B", "0001112223334", 199.0)
+    assert (p.stock, p.condition, p.seller) == ("out_of_stock", "used", "ShopCo")
+    assert (p.rating, p.rating_count) == (4.2, 88)  # from microdata, which JSON-LD lacked
+    assert p.sources["price"] == "json-ld" and p.sources["rating"] == "microdata"
+
+
+# ---- recipes ----
+
+
+def page(i: int, price: float, name: str, stock: str = "In Stock") -> str:
+    data = {"props": {"product": {"title": name, "price": {"current": price}, "ads": [{"price": 5.0}]}}}
+    return (f'<html><body><script id="__NEXT_DATA__" type="application/json">{json.dumps(data)}</script>'
+            f'<div class="nav"><span class="price">$5.00</span></div>'
+            f'<main><h1 class="title t-{i}9x">{name}</h1><div id="buybox"><span data-testid="price">${price:,.2f}</span>'
+            f'<p class="avail">{stock}</p></div></main></body></html>')  # fmt: skip
+
+
+NAMES = ["Acme X200 Headphones", "Bolt Mouse M3", "Cora Kettle 1.7L", "Dyna Lamp D4"]
+SAMPLES = [recipes.Sample(f"https://shop.test/p/{i}", page(i, 10.0 + i * 11.5, n),
+                          Product(url="", name=n, price=10.0 + i * 11.5, currency="USD", stock="in_stock"))
+           for i, n in enumerate(NAMES)]  # fmt: skip
+
+
+def test_build_finds_stable_locators():
+    recipe, report = recipes.build("shop.test", SAMPLES[:3], SAMPLES[3:])
+    assert recipe.url_pattern == "^/p/"
+    assert recipe.fields["price"] == {"json": '//script[@id="__NEXT_DATA__"]', "path": "props.product.price.current"}
+    assert recipe.fields["name"]["path"] == "props.product.title"
+    assert recipe.fields["stock"]["read"] == "stock" and recipe.fields["currency"] == {"const": "USD"}
+    assert report["fields"]["price"]["held_out"] == "ok"
+    got = recipe.apply(page(9, 77.0, "Echo Fan F1", "Currently unavailable"), "https://shop.test/p/9")
+    assert (got.name, got.price, got.stock, got.currency) == ("Echo Fan F1", 77.0, "out_of_stock", "USD")
+    assert got.sources["price"] == "recipe"
+
+
+def test_build_outvotes_a_wrong_target():
+    wrong = [recipes.Sample(s.url, s.html, Product(url="", name=s.want.name, price=s.want.price, currency="USD"))
+             for s in SAMPLES]  # fmt: skip
+    wrong[1].want.price = 44.0  # the extractor misread one page
+    recipe, _ = recipes.build("shop.test", wrong[:3] + wrong[3:], [])
+    assert recipe.fields["price"]["path"] == "props.product.price.current"
+
+
+def test_propose_approve_reject(tmp_path, monkeypatch):
+    monkeypatch.setattr(recipes, "PACKAGE_DIR", tmp_path / "pkg")
+    monkeypatch.setattr(recipes, "FIXTURES", tmp_path / "fixtures")
+    work = tmp_path / "work"
+    for s in SAMPLES:
+        recipes.save_sample(s.url, s.html, s.want, "product", work)
+    assert recipes.propose_ready(work, recipes.Recipes(tmp_path / "pkg", work)) == ["shop.test"]
+    assert "| price |" in (work / "proposed" / "shop.test.md").read_text()
+    # Proposals never run: nothing is approved yet.
+    assert recipes.Recipes(tmp_path / "pkg", work).for_url("https://shop.test/p/1") is None
+    recipes.approve("shop.test", work)
+    approved = recipes.Recipes(tmp_path / "pkg", work)
+    assert approved.for_url("https://shop.test/p/1") is not None
+    assert approved.for_url("https://shop.test/blog/1") is None  # outside its URL pattern
+    assert len(list((tmp_path / "fixtures" / "shop.test").glob("*.html.gz"))) == 4
+    assert not (work / "proposed" / "shop.test.yaml").exists()
+    # An approved recipe used by the offline steps.
+    p, used = read_offline("https://shop.test/p/7", page(7, 12.0, "Fizz Fan"), approved)
+    assert used is not None and (p.name, p.price) == ("Fizz Fan", 12.0)
+    # Rejecting leaves a marker so the site isn't proposed again.
+    recipes.save_sample("https://other.test/p/1", SAMPLES[0].html, SAMPLES[0].want, "product", work)
+    recipes.reject("other.test", work)
+    assert (work / "rejected" / "other.test").exists()
+
+
+# ---- matching ----
+
+
+def test_model_tokens_and_matching():
+    assert model_tokens("Sony WH-1000XM5 Wireless") == {"wh1000xm5"}
+    ident = Identity("Sony WH-1000XM5", brand="Sony", models={"wh1000xm5"})
+    assert ident.match(Product(url="", name="Sony WH1000XM5/B Headphones", brand="Sony"))[0] == "likely"
+    assert ident.match(Product(url="", name="Sony WH-1000XM4 Headphones", brand="Sony"))[0] == "different"
+    assert ident.match(Product(url="", name="Bose QC Ultra", brand="Bose"))[0] == "different"
+    assert ident.match(Product(url="", name="Sony noise cancelling headphones"))[0] == "unsure"
+    by_gtin = Identity("x", gtin="0027242923782")
+    assert by_gtin.match(Product(url="", name="whatever", gtin="027242923782"))[0] == "exact"
+
+
+def test_best_link_follows_the_model_not_the_cart():
+    html = ('<a href="/cart">Sony WH-1000XM5 cart</a><a href="/login?next=/p/1">Sign in</a>'
+            '<a href="https://elsewhere.test/p/wh-1000xm5">Sony WH-1000XM5</a>'
+            '<a href="/p/wh-1000xm4-black">Sony WH-1000XM4</a><a href="/p/wh-1000xm5-black">Sony WH-1000XM5 Black</a>')  # fmt: skip
+    ident = Identity("Sony WH-1000XM5", models={"wh1000xm5"})
+    assert _best_link(html, "https://shop.test/search?q=x", ident, set()) == "https://shop.test/p/wh-1000xm5-black"
+    assert _best_link(html, "https://shop.test/s", ident, {"https://shop.test/p/wh-1000xm5-black"}) is None
+
+
+def test_search_name_and_editions():
+    from chromint_llamaindex.compare import _search_name
+
+    ref = Product(url="", name="Bose QuietComfort Headphones, Wireless Bluetooth Headphones, Black", brand="Bose")
+    assert _search_name("B0CCZ26B5V", ref) == "Bose QuietComfort Headphones"
+    ident = Identity("Bose QuietComfort Headphones", brand="Bose")
+    assert ident.match(Product(url="", name="Bose QuietComfort Headphones", brand="Bose"))[0] == "likely"
+    assert ident.match(Product(url="", name="Bose QuietComfort Ultra Headphones", brand="Bose")) == (
+        "unsure", "name adds ultra")
+
+
+def test_cheapest_only_within_one_currency():
+    from chromint_llamaindex.compare import Result, StoreRow
+
+    def row(store, price, cur, cond="new", stock_="in_stock"):
+        r = StoreRow(store, store, 1, f"https://{store}/p", match="likely")
+        r.product = Product(url=r.url, name="X", price=price, currency=cur, condition=cond, stock=stock_)
+        return r
+
+    res = Result("X", Identity("X"), rows=[
+        row("a.pk", 5000.0, "PKR"), row("b.com", 199.0, "USD"), row("c.com", 150.0, "USD", cond="used"),
+        row("d.com", 120.0, "USD", stock_="out_of_stock"), row("e.com", 189.0, "USD")])  # fmt: skip
+    assert res.currency() == "USD" and res.cheapest().store == "e.com"
+    assert "Prices in PKR aren't compared" in res.to_markdown()

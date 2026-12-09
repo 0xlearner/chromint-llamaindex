@@ -102,6 +102,8 @@ class FetchLadder:
         self._mint_locks: dict[str, asyncio.Lock] = {}
         s = self.settings
         self.pool = pool or HostPool(s.max_concurrency, s.per_host, s.host_interval)
+        #: Browser visits left (None: no cap). Callers with a budget set it.
+        self.browser_budget: int | None = None
 
     async def __aenter__(self) -> FetchLadder:
         return self
@@ -145,6 +147,11 @@ class FetchLadder:
                 got = await self._via_replay(url, host, attempts)
                 if got is not None and (got.ok or not got.verdict.escalate):
                     return got
+            if self.browser_budget is not None:
+                if self.browser_budget <= 0:  # the caller's cap on Chrome launches
+                    attempts.append(Attempt("browser", 0.0, None, None, error="browser budget used up"))
+                    return self._unreached(url, last, attempts)
+                self.browser_budget -= 1
             async with self._browser_lock, self.pool.slot(host):
                 browsed = await self._via_browser(url, host, attempts)
         if browsed is not None:

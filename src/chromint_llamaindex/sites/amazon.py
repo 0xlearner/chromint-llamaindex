@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 from lxml import html as lxml_html
 
 from .. import stock
+from ..product import FIELDS, Product
 
 _ASIN_PATH = re.compile(r"/(?:dp|gp/product|gp/aw/d)/([A-Z0-9]{10})(?:[/?]|$)")
 _MENTIONS = re.compile(r"([\d,]+) customers mention [^,]+, ([\d,]+) positive, ([\d,]+) negative")
@@ -140,6 +141,9 @@ def parse_product(page: str, url: str = "") -> AmazonProduct | None:
             stars[int(m.group(2))] = int(m.group(1))
 
     availability = _one(root, '//*[@id="availability"]')
+    if price is None and availability is None and "No featured offers available" in page:
+        # No buy-box winner: other sellers only, under "See All Buying Options".
+        availability = "No featured offers available"
     status, left = stock.from_text(availability)
     if status is None:
         # Some pages leave #availability empty; a working buy box means it's for sale.
@@ -221,6 +225,8 @@ def to_markdown(p: AmazonProduct, max_quotes: int = 2) -> str:
         if p.list_price:
             price += f" (list {p.currency or ''}{p.list_price:,.2f})"
         facts.append(price)
+    elif p.availability == "No featured offers available":
+        facts.append("Price: no featured offer (Amazon lists other sellers under 'See All Buying Options')")
     else:
         facts.append(f"Price: not shown (delivery location: {p.deliver_to or 'unknown'})")
     stock_line = f"Stock: {p.stock_status}" + (f' ("{p.availability}")' if p.availability else "")
@@ -254,6 +260,19 @@ def to_markdown(p: AmazonProduct, max_quotes: int = 2) -> str:
                 lines.append(a.summary)
             lines += [f'> "{q}"' for q in a.quotes[:max_quotes]]
     return "\n".join(lines)
+
+
+def to_product(p: AmazonProduct, url: str) -> Product:
+    """As the store-neutral record (the review analysis stays Amazon's own)."""
+    rec = Product(
+        url=url, name=p.title, brand=p.brand, asin=p.asin, price=p.price,
+        currency={"$": "USD"}.get(p.currency or "", p.currency), list_price=p.list_price,
+        condition=p.condition, stock=p.stock_status, stock_left=p.stock_left,
+        rating=p.rating, rating_count=p.rating_count, stars=dict(p.stars),
+        review_snippets=[q for a in p.aspects for q in a.quotes[:1]][:3],
+    )  # fmt: skip
+    rec.sources = {f: "amazon" for f in FIELDS if getattr(rec, f) is not None}
+    return rec
 
 
 def metadata(p: AmazonProduct) -> dict[str, Any]:

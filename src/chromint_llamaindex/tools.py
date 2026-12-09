@@ -17,7 +17,8 @@ from llama_index.core.llms import LLM
 from llama_index.core.schema import Document
 from llama_index.core.tools import FunctionTool
 
-from .reader import ChromintWebReader
+from .compare import Budget, Comparison
+from .reader import HIDDEN_KEYS, ChromintWebReader
 
 #: Characters of a page handed to the LLM per read.
 MAX_CHARS = 8_000
@@ -55,7 +56,9 @@ class ToolLog:
     docs: list[Document] = field(default_factory=list)
 
 
-def make_tools(reader: ChromintWebReader, log: ToolLog | None = None) -> list[FunctionTool]:
+def make_tools(
+    reader: ChromintWebReader, log: ToolLog | None = None, budget: Budget | None = None
+) -> list[FunctionTool]:
     log = log if log is not None else ToolLog()
 
     async def fetch(url: str) -> Document:
@@ -96,7 +99,25 @@ def make_tools(reader: ChromintWebReader, log: ToolLog | None = None) -> list[Fu
         url = f"https://www.amazon.com/dp/{value}" if _ASIN.match(value) else value
         return render(await fetch(url))
 
+    async def compare_product(product: str) -> str:
+        """Compare one product across stores: finds stores with Brave, reads
+        each store's product page (following at most a couple of links to
+        reach it), checks it is the same product (by GTIN/MPN or brand and
+        model number), and returns a table of price, condition, stock,
+        rating and seller per store, with the cheapest matched new offer.
+        `product` is a product name with its model ("Sony WH-1000XM5"), an
+        Amazon ASIN, or a product page URL. Takes up to two minutes."""
+        async with Comparison(reader.settings, budget, ladder=reader.ladder()) as c:
+            result = await c.run(product)
+        doc = Document(id_=f"compare:{product}", text=result.to_markdown(),
+                       metadata={"url": f"compare:{product}", "fetched_via": "compare",
+                                 "seconds": round(result.used.get("seconds", 0), 1), **result.metadata()},
+                       excluded_llm_metadata_keys=HIDDEN_KEYS)  # fmt: skip
+        log.docs.append(doc)
+        return render(doc, 12_000)
+
     return [
+        FunctionTool.from_defaults(async_fn=compare_product),
         FunctionTool.from_defaults(async_fn=web_search),
         FunctionTool.from_defaults(async_fn=read_url),
         FunctionTool.from_defaults(async_fn=amazon_product),
@@ -112,9 +133,11 @@ Work like this:
    if you don't have it). Note the price, stock, condition (a used-only
    buy box means that price is for a used unit), the rating and its
    histogram, and the aspects customers praise or complain about.
-2. web_search "<product> price": the stores table gives each store's rank in
-   the results, price, stock (when stated) and rating. Read a store page
-   only if a price is missing.
+2. compare_product "<brand> <model>": reads each store's own product page
+   and returns price, condition, stock, rating and seller per store, with
+   how sure the product match is. Use only rows matched exact or likely
+   for prices; mention unsure rows as unconfirmed. If it finds few stores,
+   web_search "<product> price" also shows Brave's store prices.
 3. One expert review: web_search "<product> review", then read_url on one
    review article from those results, for durability and competitors.
 
@@ -122,8 +145,8 @@ Only read URLs that appeared in your tool results. Never guess or build a
 URL yourself. If a page can't be read, pick another result instead.
 
 Then answer with:
-- A price table: store, search rank, price, stock, rating, source URL. Say
-  which is lowest and whether the top-ranked store is also the cheapest.
+- A price table: store, price, condition, stock, rating, source URL, from
+  compare_product. Say which matched new offer is lowest.
 - Amazon ratings: average, count, star split, and the aspects with the
   share of positive mentions (e.g. "Value for money: 42% positive of 847").
 - Strengths and weaknesses, citing the evidence (aspect counts, quotes).

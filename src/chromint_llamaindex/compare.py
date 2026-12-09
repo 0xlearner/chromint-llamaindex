@@ -1,0 +1,491 @@
+"""One product across stores: find the stores, read each one's product page,
+check it's the same product, and compare.
+
+    async with Comparison(settings) as c:
+        result = await c.run("Sony WH-1000XM5")      # or an ASIN or a URL
+        print(result.to_markdown())
+
+1. Pin down the product: an ASIN or URL is read first and becomes the
+   reference (brand, model, identifiers); a name is used as given.
+2. Discover stores with Brave ("<product>", "<product> price"): one
+   candidate per site, in Brave's order, articles and forums left out.
+3. Visit stores, at most `pages_per_store` pages each: the result page, then
+   if needed the best-matching product link on it (from a search or
+   category page, or to the right variant).
+4. Match each product page to the reference: exact (GTIN/MPN), likely
+   (brand and model number), different (dropped) or unsure (kept, flagged).
+5. Extract with productpage.read_product and keep product pages as recipe
+   samples for sites that needed the model.
+
+Budgets cap pages, stores, browser launches, bytes and time; whatever was
+read before a cap is hit is returned, with what was skipped and why.
+robots.txt is obeyed, and sign-in, cart and account links are never followed.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+import time
+from dataclasses import dataclass, field
+from typing import Any
+from urllib.parse import urljoin, urlsplit
+from urllib.robotparser import RobotFileParser
+
+from lxml import html as lxml_html
+
+from . import llm_extract, recipes
+from .config import Settings
+from .ladder import FetchLadder, Fetched
+from .product import Product
+from .productpage import read_product
+from .recipes import Recipes
+from .sites import amazon, brave
+
+
+@dataclass
+class Budget:
+    max_stores: int = 8
+    pages_per_store: int = 3
+    #: Chrome launches for the whole run (the slow, heavy step).
+    max_browser: int = 3
+    max_bytes: int = 60 << 20
+    seconds: float = 180.0
+
+    @property
+    def max_pages(self) -> int:
+        return self.max_stores * self.pages_per_store
+
+
+#: Sites that discuss products but don't sell them, or can't be read.
+NOT_STORES = re.compile(
+    r"(^|\.)(reddit|youtube|wikipedia|quora|facebook|instagram|tiktok|x|twitter|pinterest|medium|"
+    r"rtings|soundguys|theverge|cnet|techradar|tomsguide|wired|pcmag|engadget|zdnet|whathifi|gizmodo|"
+    r"lifehacker|ign|forbes|nytimes|consumerreports|camelcamelcamel|pricehistory|klarna|pangoly|"
+    r"smartprix|google|bing|brave|slickdeals|dealnews)\.[a-z.]+$"
+)
+#: Links never followed.
+NO_FOLLOW = re.compile(r"login|signin|sign-in|sign_in|register|account|/cart|checkout|basket|wishlist|"
+                       r"/help|customer-service|javascript:|mailto:|tel:", re.I)  # fmt: skip
+#: Paths that look like a single product's page.
+PRODUCT_PATH = re.compile(r"/(dp|gp/product|ip|p|product|products|item|itm|shop/p|sku)/|\.p\?|/\d{6,}(\.html?)?$", re.I)
+
+
+# ---- identity -------------------------------------------------------------
+
+
+def _squash(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", text.lower())
+
+
+def model_tokens(text: str) -> set[str]:
+    """Model-number-like tokens: letters and digits together ("WH-1000XM5",
+    "V15", "3S"), squashed so "WH 1000XM5" and "wh1000xm5" agree."""
+    tokens = set()
+    for raw in re.findall(r"[A-Za-z0-9]+(?:[-/][A-Za-z0-9]+)*", text):
+        t = _squash(raw)
+        if re.search(r"\d", t) and re.search(r"[a-z]", t) and len(t) >= 2:
+            tokens.add(t)
+    return tokens
+
+
+#: Words that make a different edition of a product ("QuietComfort Ultra").
+EDITIONS = {"ultra", "pro", "max", "mini", "plus", "lite", "air", "slim", "xl", "se", "gen", "2nd", "3rd",
+            "4th", "5th", "oled", "kids", "sport", "elite", "studio", "deluxe", "bundle", "refurbished", "renewed"}
+
+
+def _words(text: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9]+", text.lower()) if len(w) > 2 or w.isdigit()}
+
+
+@dataclass
+class Identity:
+    query: str
+    brand: str | None = None
+    gtin: str | None = None
+    mpn: str | None = None
+    models: set[str] = field(default_factory=set)
+
+    @classmethod
+    def from_product(cls, query: str, p: Product | None) -> Identity:
+        ident = cls(query, models=model_tokens(query))
+        if p is not None:
+            ident.brand, ident.gtin, ident.mpn = p.brand, p.gtin, p.mpn
+            ident.models |= model_tokens(" ".join(x for x in (p.model or "", p.name or "") if x)) & (
+                ident.models or model_tokens(p.model or p.name or ""))  # fmt: skip
+        return ident
+
+    def match(self, p: Product) -> tuple[str, str]:
+        """(exact | likely | different | unsure, why)."""
+        if self.gtin and p.gtin and self.gtin.lstrip("0") == p.gtin.lstrip("0"):
+            return "exact", "same GTIN"
+        if self.mpn and p.mpn and _squash(self.mpn) == _squash(p.mpn):
+            return "exact", "same MPN"
+        name = " ".join(x for x in (p.name, p.model, p.mpn) if x)
+        if self.brand and p.brand and _squash(self.brand) not in _squash(p.brand) and _squash(p.brand) not in _squash(self.brand):
+            return "different", f"brand {p.brand!r}"
+        squashed = _squash(name)
+        if self.models:
+            if all(m in squashed for m in self.models):
+                return "likely", "model " + ", ".join(sorted(self.models))
+            theirs = model_tokens(name)
+            if theirs and not theirs & self.models:
+                return "different", "model " + ", ".join(sorted(theirs)[:3])
+            return "unsure", "model number not on the page"
+        want, theirs = _words(self.query), _words(name)
+        share = len(want & theirs) / len(want) if want else 0
+        extra = (theirs & EDITIONS) - want
+        if share >= 0.8 and extra:
+            return "unsure", f"name adds {', '.join(sorted(extra))}"
+        return ("likely", "name matches") if share >= 0.8 else ("unsure", f"name shares {share:.0%} of the query")
+
+
+# ---- results --------------------------------------------------------------
+
+
+@dataclass
+class StoreRow:
+    store: str
+    host: str
+    brave_position: int | None
+    url: str
+    page_type: str = "unknown"
+    match: str = "unsure"
+    why: str = ""
+    product: Product | None = None
+    via: str = ""
+    pages: int = 0
+    note: str = ""
+    brave_price: float | None = None
+
+
+@dataclass
+class Result:
+    query: str
+    identity: Identity
+    rows: list[StoreRow] = field(default_factory=list)
+    skipped: list[tuple[str, str]] = field(default_factory=list)
+    used: dict[str, Any] = field(default_factory=dict)
+    proposals: list[str] = field(default_factory=list)
+
+    def offers(self) -> list[StoreRow]:
+        """Rows that are the product, with a price."""
+        return [r for r in self.rows if r.match in ("exact", "likely") and r.product and r.product.price is not None]
+
+    def currency(self) -> str | None:
+        """The currency prices are compared in: the most common among the
+        matched offers (USD on a tie). Offers in others aren't compared."""
+        counts: dict[str, int] = {}
+        for r in self.offers():
+            c = r.product.currency or "USD"
+            counts[c] = counts.get(c, 0) + 1
+        return max(counts, key=lambda c: (counts[c], c == "USD")) if counts else None
+
+    def cheapest(self) -> StoreRow | None:
+        cur = self.currency()
+        good = [r for r in self.offers() if (r.product.condition in (None, "new"))
+                and r.product.stock != "out_of_stock" and (r.product.currency or "USD") == cur]  # fmt: skip
+        return min(good, key=lambda r: r.product.price) if good else None
+
+    def to_markdown(self) -> str:
+        lines = [f"# {self.query}: prices across stores", ""]
+        ident = self.identity
+        known = [f"brand {ident.brand}" if ident.brand else "", f"GTIN {ident.gtin}" if ident.gtin else "",
+                 f"MPN {ident.mpn}" if ident.mpn else "", "model " + ", ".join(sorted(ident.models)) if ident.models else ""]  # fmt: skip
+        lines.append("Matched on: " + (", ".join(k for k in known if k) or "the name only"))
+        lines += ["", "| Store | Brave # | Match | Price | Condition | Stock | Rating | Seller | Read from | Page |",
+                  "|---|---|---|---|---|---|---|---|---|---|"]  # fmt: skip
+        order = {"exact": 0, "likely": 1, "unsure": 2, "different": 3}
+        for r in sorted((r for r in self.rows if r.product), key=lambda r: (order.get(r.match, 4), r.product.price if r.product and r.product.price else 1e12)):
+            p = r.product
+            cur = "$" if not p or p.currency in (None, "USD") else f"{p.currency} "
+            price = f"{cur}{p.price:,.2f}" if p and p.price is not None else "not on page"
+            stock_ = (p.stock or "") + (f" ({p.stock_left} left)" if p and p.stock_left else "") if p else ""
+            rating = f"{p.rating}★ ({p.rating_count:,})" if p and p.rating and p.rating_count else (
+                f"{p.rating}★" if p and p.rating else "")  # fmt: skip
+            src = ", ".join(sorted(set(p.sources.get(k, "") for k in ("name", "price") if p.sources.get(k)))) if p else ""
+            lines.append(
+                f"| {r.store} | {r.brave_position or '-'} | {r.match} ({r.why}) | {price} | {p.condition or '' if p else ''} "
+                f"| {stock_} | {rating} | {(p.seller or '') if p else ''} | {src} | {r.url} |"
+            )
+        best = self.cheapest()
+        if best:
+            lines += ["", f"Cheapest new, not out of stock, matched: **{best.store}** at "
+                          f"{best.product.price:,.2f} {best.product.currency or 'USD'}."]  # fmt: skip
+        others = sorted({r.product.currency for r in self.offers() if (r.product.currency or "USD") != self.currency()})
+        if others:
+            lines.append(f"Prices in {', '.join(o or '?' for o in others)} aren't compared with "
+                         f"{self.currency()} (no conversion); searching from another country mixes stores.")  # fmt: skip
+        notes = [f"- {r.store}: {r.note}" for r in self.rows if r.note and r.product]
+        if notes:
+            lines += ["", "Notes:", *notes]
+        def why(r: StoreRow) -> str:
+            if r.note:
+                return r.note
+            if r.page_type == "product":
+                return "a product page with no name or price in its HTML (filled in by JavaScript?)"
+            return f"a {r.page_type} page"
+
+        unread = [(r.store, why(r)) for r in self.rows if not r.product]
+        if unread or self.skipped:
+            lines += ["", "Not compared:", *[f"- {s}: {why}" for s, why in (unread + self.skipped)[:15]]]
+        u = self.used
+        lines += ["", f"Used: {u.get('pages', 0)} pages, {u.get('browser', 0)} browser visits, "
+                      f"{u.get('bytes', 0) / 1e6:.1f} MB, {u.get('seconds', 0):.0f} s, "
+                      f"{u.get('model_reads', 0)} model reads."]  # fmt: skip
+        if u.get("stopped"):
+            lines.append(f"Stopped early: {u['stopped']}.")
+        if self.proposals:
+            lines.append("New recipe proposals to review: " + ", ".join(self.proposals)
+                         + " (python -m chromint_llamaindex.recipes review HOST).")  # fmt: skip
+        return "\n".join(lines)
+
+    def metadata(self) -> dict[str, Any]:
+        best = self.cheapest()
+        m: dict[str, Any] = {
+            "compare_query": self.query, "stores_compared": len(self.offers()),
+            "stores_visited": len(self.rows), "pages_read": self.used.get("pages"),
+        }  # fmt: skip
+        if best:
+            m |= {"cheapest_store": best.store, "cheapest_price": best.product.price,
+                  "cheapest_currency": best.product.currency, "cheapest_url": best.url}  # fmt: skip
+        return {k: v for k, v in m.items() if v is not None}
+
+
+# ---- the run --------------------------------------------------------------
+
+
+class _Stop(Exception):
+    pass
+
+
+class Comparison:
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        budget: Budget | None = None,
+        *,
+        ladder: FetchLadder | None = None,
+        use_model: bool = True,
+        save_samples: bool = True,
+    ) -> None:
+        self.settings = settings or Settings()
+        self.budget = budget or Budget()
+        self.ladder = ladder or FetchLadder(self.settings)
+        self._own_ladder = ladder is None
+        self.use_model = use_model
+        self.save_samples = save_samples
+        self.recipes = Recipes()
+        self._robots: dict[str, RobotFileParser | None] = {}
+        self._robots_locks: dict[str, asyncio.Lock] = {}
+
+    async def __aenter__(self) -> Comparison:
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        if self._own_ladder:
+            await self.ladder.aclose()
+
+    # -- budget --
+    def _start(self) -> None:
+        self.used: dict[str, Any] = {"pages": 0, "bytes": 0, "browser": 0, "model_reads": 0}
+        self._deadline = time.monotonic() + self.budget.seconds
+        self.ladder.browser_budget = self.budget.max_browser
+
+    def _take_page(self) -> None:
+        if self.used["pages"] >= self.budget.max_pages:
+            raise _Stop(f"page budget ({self.budget.max_pages}) used up")
+        if self.used["bytes"] >= self.budget.max_bytes:
+            raise _Stop(f"byte budget ({self.budget.max_bytes >> 20} MB) used up")
+        if time.monotonic() >= self._deadline:
+            raise _Stop(f"time budget ({self.budget.seconds:.0f} s) used up")
+        self.used["pages"] += 1
+
+    async def _fetch(self, url: str) -> Fetched | None:
+        self._take_page()
+        if not await self._allowed(url):
+            return None
+        f = await self.ladder.fetch(url)
+        self.used["bytes"] += len(f.html)
+        self.used["browser"] += sum(1 for a in f.attempts if a.tier == "browser" and not a.error)
+        return f
+
+    async def _allowed(self, url: str) -> bool:
+        host = urlsplit(url).hostname or ""
+        async with self._robots_locks.setdefault(host, asyncio.Lock()):
+            if host not in self._robots:
+                rp: RobotFileParser | None = None
+                try:
+                    client = await self.ladder._http_client()
+                    r = await client.get(f"https://{host}/robots.txt")
+                    if r.status == 200 and "html" not in (r.header("content-type") or ""):
+                        rp = RobotFileParser()
+                        rp.parse(r.text().splitlines())
+                except Exception:
+                    rp = None  # unreadable robots.txt: allowed
+                self._robots[host] = rp
+        rp = self._robots[host]
+        return rp is None or rp.can_fetch("*", url)
+
+    # -- steps --
+    async def run(self, product: str) -> Result:
+        self._start()
+        start = time.monotonic()
+        llm = llm_extract.client() if self.use_model else None
+        try:
+            ref, ref_row = await self._reference(product, llm)
+            query = _search_name(product, ref)
+            ident = Identity.from_product(query, ref)
+            result = Result(query, ident)
+            if ref_row is not None:
+                ref_row.match, ref_row.why = "exact", "the product you gave"
+                result.rows.append(ref_row)
+            candidates = await self._discover(query, result)
+            seen_hosts = {r.host for r in result.rows}
+            queue = [c for c in candidates if c.host not in seen_hosts]
+            gate = asyncio.Semaphore(4)
+
+            async def visit(row: StoreRow) -> None:
+                async with gate:
+                    if len([r for r in result.rows if r.product]) >= self.budget.max_stores:
+                        result.skipped.append((row.store, "enough stores compared"))
+                        return
+                    try:
+                        await self._visit(row, ident, llm)
+                    except _Stop as stop:
+                        result.used_stop = str(stop)  # type: ignore[attr-defined]
+                        result.skipped.append((row.store, str(stop)))
+                        return
+                    result.rows.append(row)
+
+            remaining = max(1.0, self._deadline - time.monotonic())
+            try:
+                await asyncio.wait_for(asyncio.gather(*(visit(r) for r in queue[: self.budget.max_stores * 2])), remaining)
+            except asyncio.TimeoutError:
+                result.used_stop = f"time budget ({self.budget.seconds:.0f} s) used up"  # type: ignore[attr-defined]
+            done = {r.host for r in result.rows} | {s for s, _ in result.skipped}
+            result.skipped += [(c.store, "not visited") for c in queue if c.host not in done and c.store not in done]
+        finally:
+            if llm is not None:
+                await llm.aclose()
+        self.used["seconds"] = time.monotonic() - start
+        if getattr(result, "used_stop", None):
+            self.used["stopped"] = result.used_stop  # type: ignore[attr-defined]
+        result.used = self.used
+        if self.save_samples:
+            result.proposals = recipes.propose_ready(approved=self.recipes)
+        return result
+
+    async def _reference(self, product: str, llm: Any) -> tuple[Product | None, StoreRow | None]:
+        url = _as_url(product)
+        if url is None:
+            return None, None
+        host = urlsplit(url).hostname or ""
+        row = StoreRow(_store_name(host), host, None, url)
+        await self._visit(row, None, llm)
+        return row.product, row
+
+    async def _discover(self, query: str, result: Result) -> list[StoreRow]:
+        search = brave.BraveSearch(proxy=self.settings.proxy, os=self.settings.os)
+        by_host: dict[str, StoreRow] = {}
+        for q in (query, f"{query} price"):
+            try:
+                page = await search.search(q)
+            except brave.BraveBlocked as exc:
+                result.skipped.append((f"Brave search {q!r}", str(exc)))
+                continue
+            for r in page.results:
+                host = r.host or urlsplit(r.url or "").hostname or ""
+                if not r.url or not host or NOT_STORES.search(host) or r.subtype in ("article", "faq", "video"):
+                    continue
+                if host not in by_host:
+                    row = StoreRow(r.site or _store_name(host), host, r.position, r.url)
+                    row.brave_price = r.product.price if r.product else None
+                    by_host[host] = row
+        return sorted(by_host.values(), key=lambda r: r.brave_position or 99)
+
+    async def _visit(self, row: StoreRow, ident: Identity | None, llm: Any) -> None:
+        url, tried = row.url, set()
+        for _ in range(self.budget.pages_per_store):
+            tried.add(url)
+            f = await self._fetch(url)
+            row.pages += 1
+            if f is None:
+                row.note = "robots.txt disallows it"
+                return
+            row.via = f.tier or "blocked"
+            if not f.ok:
+                row.page_type = f.verdict.page_kind if f.verdict else "error"
+                row.note = f"couldn't read it ({row.page_type}; {f.trace()})"
+                return
+            page_type, product, notes = await read_product(
+                f.final_url, f.html, recipes=self.recipes, llm=llm)  # fmt: skip
+            self.used["model_reads"] += notes["asked_model"]
+            if notes.get("stale_recipe"):
+                row.note = f"recipe stale (missed {', '.join(notes['stale_recipe'])})"
+            row.url, row.page_type = f.final_url, page_type
+            if page_type == "product" and product is not None:
+                row.product = product
+                row.match, row.why = ident.match(product) if ident else ("exact", "reference")
+                if self.save_samples and any(product.sources.get(k) == "llm" for k in ("name", "price")):
+                    recipes.save_sample(f.final_url, f.html, product, page_type)
+                if row.match in ("exact", "likely"):
+                    return
+            # A listing, or the wrong product/variant: try the best link on the page.
+            nxt = _best_link(f.html, f.final_url, ident, tried) if ident else None
+            if nxt is None:
+                if page_type not in ("product",):
+                    row.note = row.note or f"a {page_type} page with no link to the product"
+                return
+            url = nxt
+
+
+def _as_url(product: str) -> str | None:
+    s = product.strip()
+    if re.fullmatch(r"B0[A-Z0-9]{8}", s):
+        return f"https://www.amazon.com/dp/{s}"
+    return s if s.startswith(("http://", "https://")) else None
+
+
+def _search_name(given: str, ref: Product | None) -> str:
+    if _as_url(given) is None or ref is None or not ref.name:
+        return given.strip()
+    # A store title is too long for a search: up to its first separator
+    # ("Bose QuietComfort Headphones, Wireless ..." -> "Bose QuietComfort Headphones").
+    head = re.split(r"\s[-|–—:(]\s?|,|\(|\|", ref.name)[0]
+    name = " ".join(head.split()[:6])
+    if ref.brand and ref.brand.lower() not in name.lower():
+        name = f"{ref.brand} {name}"
+    return name
+
+
+def _store_name(host: str) -> str:
+    parts = host.removeprefix("www.").split(".")
+    return parts[0].capitalize() if parts else host
+
+
+def _best_link(page: str, base: str, ident: Identity | None, tried: set[str]) -> str | None:
+    if ident is None:
+        return None
+    try:
+        root = lxml_html.document_fromstring(page)
+    except Exception:
+        return None
+    host = urlsplit(base).hostname
+    want_words = _words(ident.query)
+    best: tuple[float, str] | None = None
+    for a in root.xpath("//a[@href]"):
+        href = urljoin(base, a.get("href"))
+        parts = urlsplit(href)
+        if parts.hostname != host or NO_FOLLOW.search(href) or href.split("#")[0] in tried:
+            continue
+        text = " ".join((a.text_content() + " " + (a.get("title") or "") + " " + (a.get("aria-label") or "")).split())
+        squashed = _squash(text + " " + parts.path)
+        score = 3.0 * sum(m in squashed for m in ident.models)
+        score += len(want_words & _words(text + " " + parts.path.replace("-", " "))) / max(1, len(want_words))
+        score += 0.5 if PRODUCT_PATH.search(parts.path) else 0
+        if ident.models and not any(m in squashed for m in ident.models):
+            continue  # must name the model when we know it
+        if score >= 1.3 and (best is None or score > best[0]):
+            best = (score, href.split("#")[0])
+    return best[1] if best else None
