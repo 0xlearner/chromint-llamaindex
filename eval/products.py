@@ -45,6 +45,8 @@ from chromint_llamaindex.extract import structured
 from chromint_llamaindex.product import Product
 from chromint_llamaindex.productpage import read_product
 from chromint_llamaindex.recipes import Recipes, same
+from chromint_llamaindex.same import DIFFERENT, SAME
+from chromint_llamaindex.same import decide as same_decide
 
 DATA = Path(__file__).parent / "data"
 PAGES = DATA / "products"
@@ -268,6 +270,51 @@ async def main() -> None:
             review.append((r, l, "same", l["same"], f"{verdict} ({why})", "matcher"))
     verdicts = ("exact", "likely", "unsure", "different")
     print(f"{'label':10}" + "".join(f"{v:>11}" for v in verdicts))
+    for truth in ("same", "not same", "unclear"):
+        print(f"{truth:10}" + "".join(f"{table.get((truth, v), 0):>11}" for v in verdicts))
+
+    # The decision model on the rules' unsure matches (answers cached).
+    settings = Settings()
+    if settings.codiv_api_key:
+        dpath = DATA / "products_decider.jsonl"
+        dcache = {x["id"]: x for x in map(json.loads, dpath.open())} if dpath.exists() else {}
+        unsure = []
+        for r, l, c in products:
+            if not c.get("pipeline") or not l.get("same"):
+                continue
+            p = Product.from_dict(c["pipeline"])
+            v, why = Identity(l["query"], models=model_tokens(l["query"])).match(p)
+            if v == "unsure":
+                unsure.append((r, l, p, why))
+        async with httpx.AsyncClient(timeout=settings.decider_timeout) as http:
+            for r, l, p, why in unsure:
+                if r["id"] not in dcache:
+                    d = await same_decide(l["query"], p, settings, http)
+                    dcache[r["id"]] = {"id": r["id"], "p": d.p_same, "relation": d.relation}
+                    with dpath.open("a") as f:
+                        f.write(json.dumps(dcache[r["id"]]) + "\n")
+        for r, l, p, why in unsure:  # the verdict rule, applied to the cached answers
+            c = dcache[r["id"]]
+            c["verdict"] = ("likely" if c["p"] >= SAME and c["relation"] == "same" and not why.startswith("name adds")
+                            else "different" if c["p"] <= DIFFERENT and c["relation"] != "same" else "unsure")  # fmt: skip
+        print(f"\nthe decision model on the {len(unsure)} unsure matches:")
+        dt: dict[tuple[str, str], int] = {}
+        for r, l, p, _ in unsure:
+            truth = "same" if l["same"] == "same" else "not same"
+            dt[(truth, dcache[r["id"]]["verdict"])] = dt.get((truth, dcache[r["id"]]["verdict"]), 0) + 1
+            if (truth == "same") != (dcache[r["id"]]["verdict"] == "likely") and dcache[r["id"]]["verdict"] != "unsure":
+                review.append((r, l, "same", l["same"], f"decider {dcache[r['id']]['verdict']} "
+                               f"({dcache[r['id']]['relation']}, {dcache[r['id']]['p']:.2f})", "decider"))  # fmt: skip
+        print(f"{'label':10}" + "".join(f"{v:>11}" for v in ("likely", "unsure", "different")))
+        for truth in ("same", "not same"):
+            print(f"{truth:10}" + "".join(f"{dt.get((truth, v), 0):>11}" for v in ("likely", "unsure", "different")))
+        for r, l, p, _ in unsure:
+            truth = "same" if l["same"] == "same" else "not same"
+            v = dcache[r["id"]]["verdict"]
+            table[(truth, "unsure")] -= 1
+            table[(truth, v)] = table.get((truth, v), 0) + 1
+        print("rules + decision model:")
+        print(f"{'label':10}" + "".join(f"{v:>11}" for v in verdicts))
     for truth in ("same", "not same", "unclear"):
         print(f"{truth:10}" + "".join(f"{table.get((truth, v), 0):>11}" for v in verdicts))
     passed = sum(table.get(("not same", v), 0) for v in ("exact", "likely"))

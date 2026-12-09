@@ -32,9 +32,10 @@ from typing import Any
 from urllib.parse import urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
 
+import httpx
 from lxml import html as lxml_html
 
-from . import llm_extract, recipes
+from . import llm_extract, recipes, same
 from .config import Settings
 from .ladder import FetchLadder, Fetched
 from .product import Product
@@ -337,7 +338,7 @@ class Result:
         u = self.used
         lines += ["", f"Used: {u.get('pages', 0)} pages, {u.get('browser', 0)} browser visits, "
                       f"{u.get('bytes', 0) / 1e6:.1f} MB, {u.get('seconds', 0):.0f} s, "
-                      f"{u.get('model_reads', 0)} model reads."]  # fmt: skip
+                      f"{u.get('model_reads', 0)} model reads, {u.get('decider', 0)} match decisions."]  # fmt: skip
         if u.get("stopped"):
             lines.append(f"Stopped early: {u['stopped']}.")
         if self.proposals:
@@ -374,11 +375,15 @@ class Comparison:
         use_model: bool = True,
         save_samples: bool = True,
         country: str = "us",
+        use_decider: bool = True,
     ) -> None:
         if country not in CURRENCY:
             raise ValueError(f"unknown country {country!r}; one of {', '.join(CURRENCY)}")
         self.country = country
         self.settings = settings or Settings()
+        #: Ask System One about unsure matches (needs CODIV_API_KEY).
+        self.use_decider = use_decider and bool(self.settings.codiv_api_key) and self.settings.judge_mode != "heuristic"
+        self._decider_http: httpx.AsyncClient | None = None
         self.budget = budget or Budget()
         self.ladder = ladder or FetchLadder(self.settings)
         self._own_ladder = ladder is None
@@ -484,6 +489,9 @@ class Comparison:
         finally:
             if llm is not None:
                 await llm.aclose()
+            if self._decider_http is not None:
+                await self._decider_http.aclose()
+                self._decider_http = None
         self.used["seconds"] = time.monotonic() - start
         if getattr(result, "used_stop", None):
             self.used["stopped"] = result.used_stop  # type: ignore[attr-defined]
@@ -525,6 +533,18 @@ class Comparison:
                     row.brave_price = r.product.price if r.product else None
                     by_host[host] = row
         return sorted(by_host.values(), key=lambda r: r.brave_position or 99)
+
+    async def _decide(self, row: StoreRow, ident: Identity) -> None:
+        """Let System One settle a match the rules left unsure."""
+        if self._decider_http is None:
+            self._decider_http = httpx.AsyncClient(timeout=self.settings.decider_timeout)
+        try:
+            d = await same.decide(self._want.base or ident.query, row.product, self.settings, self._decider_http,
+                                  may_promote=not row.why.startswith("name adds"))
+        except (httpx.HTTPError, KeyError, ValueError):
+            return  # the rules' "unsure" stands
+        self.used["decider"] = self.used.get("decider", 0) + 1
+        row.match, row.why = d.verdict, f"{row.why}; {d.why}"
 
     async def _reviews(self, row: StoreRow, page: str, url: str, llm: Any, tried: set[str]) -> None:
         """Within the store's page budget, read its public reviews page for
@@ -595,6 +615,8 @@ class Comparison:
             if page_type == "product" and product is not None:
                 row.product, row.note = product, ""
                 row.match, row.why = ident.match(product) if ident else ("exact", "reference")
+                if row.match == "unsure" and self.use_decider:
+                    await self._decide(row, ident)
                 if self.save_samples and any(product.sources.get(k) == "llm" for k in ("name", "price")):
                     recipes.save_sample(f.final_url, f.html, product, page_type)
                 if row.match in ("exact", "likely"):

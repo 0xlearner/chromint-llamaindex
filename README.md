@@ -428,6 +428,29 @@ The 5 same-product pages left "unsure" are abbreviations ("QC Ultra" for
 "QuietComfort Ultra"), "Mini" sizes the labeler called the same product,
 and a page that leaves the brand out of the name.
 
+**Unsure matches go to a decision model.** System One is asked "same
+product?" (yes/no, with a probability) and how the product relates to the
+search: the same product, a different model, a different edition, or an
+accessory or bundle.
+- It **accepts** a match at P(same) ≥ 0.75 when it calls the product the
+  same.
+- It **drops** a match at P(same) ≤ 0.25 when it calls it something else.
+- **Otherwise the match stays unsure.**
+- **It can't overrule an edition word.** If the rules saw one (Absolute,
+  Mini, for Mac), the model may drop the match but not accept it. Without
+  that rule it accepted "Dyson Detect Absolute … V15" for "Dyson V15
+  Detect", the one wrong product it let through.
+
+On the rules' 18 unsure matches:
+
+| | accepted | still unsure | dropped |
+|---|---|---|---|
+| same product | 3 | 2 | 0 |
+| not the same | 0 | 12 | 1 |
+
+Rules plus the decision model: same products accepted 58/60 (from 55), and
+still 0 different products accepted. The 2 left unsure are "Mini" pages.
+
 ### Site recipes: learned, then reviewed
 
 When a site needed the model to read the name or price, its product pages
@@ -638,8 +661,9 @@ completes it.
   Walmart with a deliberately broken copy of its recipe; old samples are
   archived on staleness so repairs learn from the changed site; approving
   a repair replaces its test pages; rejections expire after 30 days.
-- [ ] **Decision model for unsure matches.** Ask System One "same product?"
-  for rows the rules leave unsure.
+- [x] **Decision model for unsure matches.** System One settles the rules'
+  unsure rows: 58/60 same products accepted (from 55), 0 wrong ones; it may
+  not overrule an edition word.
 - [ ] **Prices filled in by JavaScript** (Target, Costco Same-Day): read
   them in the browser within the browser budget.
 - [ ] **Recipes learn more fields**: stock, condition, shipping, specs.

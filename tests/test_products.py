@@ -289,3 +289,25 @@ async def test_stale_recipe_repair_cycle(tmp_path, monkeypatch):
     old = (date.today() - timedelta(days=recipes.REJECT_DAYS + 1)).isoformat()
     (work / "rejected" / "two.test").write_text(old)
     assert "two.test" in recipes.propose_ready(work, recipes.Recipes(tmp_path / "pkg", work))
+
+
+async def test_same_product_decider():
+    import httpx
+
+    from chromint_llamaindex import same
+    from chromint_llamaindex.config import Settings
+
+    def reply(p, relation):
+        return httpx.MockTransport(lambda req: httpx.Response(200, json={"answers": {
+            "same_product": {"noul": p}, "relation": {"choice": relation}}}))  # fmt: skip
+
+    s = Settings(codiv_api_key="k")
+    prod = Product(url="u", name="Bose QC Ultra Headphones")
+    async with httpx.AsyncClient(transport=reply(0.9, "same")) as http:
+        assert (await same.decide("bose quietcomfort ultra headphones", prod, s, http)).verdict == "likely"
+        # An edition word the rules saw can't be overruled into a match.
+        assert (await same.decide("dyson v15 detect", prod, s, http, may_promote=False)).verdict == "unsure"
+    async with httpx.AsyncClient(transport=reply(0.1, "different_model")) as http:
+        assert (await same.decide("q", prod, s, http, may_promote=False)).verdict == "different"
+    async with httpx.AsyncClient(transport=reply(0.5, "same")) as http:
+        assert (await same.decide("q", prod, s, http)).verdict == "unsure"
