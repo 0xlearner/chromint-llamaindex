@@ -483,3 +483,36 @@ clicking through challenges, logged-in scraping, and open-ended crawling.
 Link following exists only inside `compare_product`: a few pages per store,
 under a fixed budget, toward one product, obeying robots.txt. Generated
 recipes never run before a person approves them.
+
+## TODO
+
+In the order they're being done. Each is checked off in the commit that
+completes it.
+
+- [ ] **Agent end to end with `compare_product`.** Run the value agent on
+  a real question with the new tool and prompt, and fix what breaks.
+- [ ] **Extraction and matching eval.** Hand-label product pages (fields)
+  and store/product pairs (same product or not); score recipe vs declared
+  data vs model per field, and the matcher's exact/likely/unsure/different.
+- [ ] **One country per run.** Keep stores whose currency or country
+  doesn't match the run's country out of the comparison, instead of
+  spending budget on them.
+- [ ] **Variant matching: size and colour.** Read each offer's colour and
+  size (and storage/capacity); match the variant the user named, or the
+  cheapest new one when none is named; follow the link to the right
+  variant when a store shows another.
+- [ ] **Seller policy.** Show the main (buy-box) seller and the best offer
+  from any seller, e.g. Amazon's "See All Buying Options".
+- [ ] **Review pages.** Follow a store's public reviews/Q&A link within the
+  per-store page budget and add rating breakdowns and review lines.
+- [ ] **Recipe repair, live.** Exercise stale → repair proposal on a real
+  page; let a rejection expire (30 days) instead of lasting forever.
+- [ ] **Decision model for unsure matches.** Ask System One "same product?"
+  for rows the rules leave unsure.
+- [ ] **Prices filled in by JavaScript** (Target, Costco Same-Day): read
+  them in the browser within the browser budget.
+- [ ] **Recipes learn more fields**: stock, condition, shipping, specs.
+- [ ] **Review the 46 judge-eval cases** in `eval/data/review.csv`
+  (needs a person).
+- [ ] **Remove the old Pakistan fixture from git history** (only before
+  making the repo public; rewrites commit IDs).
