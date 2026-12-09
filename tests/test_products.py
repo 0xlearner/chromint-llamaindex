@@ -311,3 +311,66 @@ async def test_same_product_decider():
         assert (await same.decide("q", prod, s, http, may_promote=False)).verdict == "different"
     async with httpx.AsyncClient(transport=reply(0.5, "same")) as http:
         assert (await same.decide("q", prod, s, http)).verdict == "unsure"
+
+
+async def test_price_filled_by_javascript_is_rendered(tmp_path, monkeypatch):
+    from chromint_llamaindex.compare import Budget, Comparison, StoreRow
+    from chromint_llamaindex.judge import Verdict
+    from chromint_llamaindex.ladder import Attempt, Fetched
+
+    def page(offers):
+        ld = {"@context": "https://schema.org", "@type": "Product", "name": "Acme X200 Blender", "brand": "Acme"}
+        if offers:
+            ld["offers"] = {"@type": "Offer", "price": "64.99", "priceCurrency": "USD",
+                            "availability": "https://schema.org/InStock"}  # fmt: skip
+        return f'<html><body><h1>Acme X200 Blender</h1><script type="application/ld+json">{json.dumps(ld)}</script></body></html>'
+
+    ok = Verdict(True, "content", None, "heuristic")
+
+    async def fake_extract(html, url, client, title=None):  # the model reads what the page shows
+        p = Product(url=url, name="Acme X200 Blender")
+        p.sources = {"name": "llm"}
+        if "64.99" in html:
+            p.price, p.currency, p.stock = 64.99, "USD", "in_stock"
+            p.sources.update(price="llm", currency="llm", stock="llm")
+        return "product", p
+
+    from chromint_llamaindex import productpage
+
+    monkeypatch.setattr(productpage.llm_extract, "extract", fake_extract)
+
+    class Ladder:
+        browser_budget = None
+        rendered: list[str] = []
+
+        async def fetch(self, url):
+            return Fetched(url, url, 200, page(False), "", "text/html", "http", ok, [Attempt("http", 0.1, 200, ok)])
+
+        async def render(self, url, until=None, wait=10.0):
+            self.rendered.append(url)
+            self.browser_budget -= 1
+            return Fetched(url, url, 200, page(True), "", "text/html", "browser", ok, [Attempt("browser", 2.0, 200, ok)])
+
+        async def aclose(self):
+            pass
+
+    lad = Ladder()
+    c = Comparison(ladder=lad, budget=Budget(max_browser=1), save_samples=False, use_decider=False)
+    c.recipes = recipes.Recipes(tmp_path, tmp_path)
+    c._start()
+
+    async def allowed(url):
+        return True
+
+    c._allowed = allowed
+    row = StoreRow("shop.test", "Shop", 1, "https://shop.test/p/x200")
+    await c._visit(row, Identity("acme x200 blender"), object())
+    assert lad.rendered == ["https://shop.test/p/x200"]
+    assert row.product.price == 64.99 and "rendered" in row.product.sources["price"]
+    assert row.via.startswith("browser") and c.used["browser"] == 1
+    # No browser visits left: the page stays priceless and isn't rendered.
+    c._start()
+    c.ladder.browser_budget = 0
+    row2 = StoreRow("shop.test", "Shop", 1, "https://shop.test/p/x200")
+    await c._visit(row2, Identity("acme x200 blender"), object())
+    assert len(lad.rendered) == 1 and row2.product is None

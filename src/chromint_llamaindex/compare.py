@@ -306,7 +306,7 @@ class Result:
                 stars = " · ".join(f"{s}★ {v}%" for s, v in p.stars.items()) if p.stars else ""
                 quotes = " ".join(f'"{q[:140]}"' for q in p.review_snippets[:2])
                 where = f" (from its reviews page {r.reviews_url})" if r.reviews_url else ""
-                lines.append(f"- {r.store}: {stars} {quotes}".rstrip() + where)
+                lines.append(f"- {r.store}: " + " ".join(x for x in (stars, quotes) if x) + where)
         cheaper = self.cheaper_elsewhere(best)
         if cheaper:
             r = cheaper
@@ -534,6 +534,25 @@ class Comparison:
                     by_host[host] = row
         return sorted(by_host.values(), key=lambda r: r.brave_position or 99)
 
+    async def _render(self, url: str, llm: Any) -> tuple[Fetched, Product, dict[str, Any]] | None:
+        """The page again, rendered in the browser; kept only if that reads a price."""
+        try:
+            self._take_page()
+        except _Stop:
+            return None
+        f = await self.ladder.render(url, until=PRICE_TEXT)
+        self.used["bytes"] += len(f.html)
+        if not any(a.tier == "browser" and not a.error for a in f.attempts):
+            return None
+        self.used["browser"] += 1
+        if not f.ok:
+            return None
+        kind, product, notes = await read_product(f.final_url, f.html, recipes=self.recipes, llm=llm)
+        if kind != "product" or product is None or product.price is None:
+            return None
+        product.sources["price"] = f"{product.sources.get('price', '?')} (rendered)"
+        return f, product, notes
+
     async def _decide(self, row: StoreRow, ident: Identity) -> None:
         """Let System One settle a match the rules left unsure."""
         if self._decider_http is None:
@@ -604,6 +623,15 @@ class Comparison:
             self.used["model_reads"] += notes["asked_model"]
             if notes.get("stale_recipe"):
                 row.note = f"recipe stale (missed {', '.join(notes['stale_recipe'])})"
+            if (page_type == "product" and (product is None or product.price is None) and f.tier != "browser"
+                    and (self.ladder.browser_budget or 0) > 0):  # fmt: skip
+                # The price may be filled in by JavaScript: render the page.
+                rendered = await self._render(f.final_url, llm)
+                if rendered is not None:
+                    f, product, extra = rendered
+                    self.used["model_reads"] += extra["asked_model"]
+                    row.pages += 1
+                    row.via = "browser (price by JavaScript)"
             row.url, row.page_type = f.final_url, page_type
             if page_type == "product" and product is not None and product.price is None and product.stock in (None, "unknown"):
                 row.note = "a product page with no price or stock on it"
@@ -636,6 +664,8 @@ class Comparison:
 
 
 REVIEW_LINK = re.compile(r"review|rating", re.I)
+#: A price in a page's visible text: what a JavaScript-filled page is awaited for.
+PRICE_TEXT = re.compile(r"(?:[$£€¥₹]|USD|EUR|GBP|Rs\.?|PKR)\s?\d[\d,]*(?:\.\d{2})?")
 
 
 def _review_link(page: str, base: str, tried: set[str]) -> str | None:
@@ -674,8 +704,8 @@ def _any_seller(p: Product | None, cur: str) -> str:
     """'from $169.00 (41 offers, new & used)' for the lowest offer from anyone."""
     if p is None or p.best_offer_price is None:
         return ""
-    if (p.offer_count or 0) <= 1 and p.price is not None and p.best_offer_price >= p.price:
-        return ""  # just the main offer again
+    if p.price is not None and p.best_offer_price >= p.price:
+        return ""  # the main offer is already the lowest
     count = f"{p.offer_count} offer{'s' if p.offer_count != 1 else ''}" if p.offer_count else ""
     extra = ", ".join(x for x in (count, p.best_offer_note) if x)
     return f"from {cur}{p.best_offer_price:,.2f}" + (f" ({extra})" if extra else "")

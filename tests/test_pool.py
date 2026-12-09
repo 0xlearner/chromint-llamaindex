@@ -86,7 +86,7 @@ async def test_ladder_host_cap_and_single_flight_mint(tmp_path):
     ladder._client = FakeClient(gauge)
     mints = []
 
-    async def fake_browser(url, host, attempts):
+    async def fake_browser(url, host, attempts, until=None, wait=0.0):
         mints.append(url)
         await asyncio.sleep(0.1)
         (tmp_path / f"{host}.json").write_text("{}")  # the saved session

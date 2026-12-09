@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -147,13 +148,26 @@ class FetchLadder:
                 got = await self._via_replay(url, host, attempts)
                 if got is not None and (got.ok or not got.verdict.escalate):
                     return got
+        return await self._browse(url, host, attempts, last)
+
+    async def render(self, url: str, until: re.Pattern[str] | None = None, wait: float = 10.0) -> Fetched:
+        """Load `url` in the browser even though plain HTTP read it: for
+        pages whose data (a price) is filled in by JavaScript. With `until`,
+        scroll once and wait up to `wait` seconds for the page's visible
+        text to match it (prices that load after the page goes quiet).
+        Counts against `browser_budget` like any browser visit."""
+        return await self._browse(url, urlsplit(url).hostname or "", [], None, until, wait)
+
+    async def _browse(self, url: str, host: str, attempts: list[Attempt], last: Fetched | None,
+                      until: re.Pattern[str] | None = None, wait: float = 0.0) -> Fetched:
+        async with self._mint_locks.setdefault(host, asyncio.Lock()):
             if self.browser_budget is not None:
                 if self.browser_budget <= 0:  # the caller's cap on Chrome launches
                     attempts.append(Attempt("browser", 0.0, None, None, error="browser budget used up"))
                     return self._unreached(url, last, attempts)
                 self.browser_budget -= 1
             async with self._browser_lock, self.pool.slot(host):
-                browsed = await self._via_browser(url, host, attempts)
+                browsed = await self._via_browser(url, host, attempts, until, wait)
         if browsed is not None:
             return browsed
         return self._unreached(url, last, attempts)
@@ -199,7 +213,8 @@ class FetchLadder:
             return None
         return await self._judged("replay", url, r.status, r.url, r.text(), r.header("content-type"), start, attempts)
 
-    async def _via_browser(self, url: str, host: str, attempts: list[Attempt]) -> Fetched | None:
+    async def _via_browser(self, url: str, host: str, attempts: list[Attempt],
+                           until: re.Pattern[str] | None = None, wait: float = 0.0) -> Fetched | None:
         start = time.monotonic()
         try:
             minter = await self._get_minter()
@@ -215,6 +230,8 @@ class FetchLadder:
                     await page.wait_for_network_idle(idle_ms=1_000, timeout_ms=15_000)
                 except ChromintError:
                     pass  # a page that never goes quiet is still a page
+                if until is not None:
+                    await _await_text(page, until, wait)
                 html = await page.content()
                 final_url = await page.url()
                 # The browser shows no status; a rendered page counts as 200.
@@ -321,6 +338,25 @@ class FetchLadder:
     def _drop_session(self, host: str) -> None:
         self._replays.pop(host, None)
         self._session_path(host).unlink(missing_ok=True)
+
+
+async def _await_text(page: Any, pattern: re.Pattern[str], timeout: float) -> bool:
+    """Scroll through the page once (deferred parts load when seen), then
+    wait up to `timeout` seconds for its visible text to match `pattern`."""
+    deadline = time.monotonic() + timeout
+    try:
+        await page.evaluate("window.scrollTo(0, document.body.scrollHeight / 3)")
+    except ChromintError:
+        pass
+    while True:
+        try:
+            if pattern.search(await page.text()):
+                return True
+        except ChromintError:
+            pass
+        if time.monotonic() >= deadline:
+            return False
+        await asyncio.sleep(1.0)
 
 
 async def _await_change(page, html: str, timeout: float = 15.0) -> tuple[str, str] | None:

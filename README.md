@@ -316,6 +316,21 @@ grounded model, or the product name ("…, 6 Quart, Black").
   "7-in-1" are no longer taken for model numbers, which had made Instant
   Pot's own "Duo 6QT" page look like a different model.
 
+**Prices filled in by JavaScript.** Sometimes plain HTTP gets a product
+page with no price, or no name and price. If the run still has browser
+visits left, it then loads the page in the browser:
+- **Waiting for the price.** It scrolls once (deferred parts load when
+  seen) and waits up to 10 s for a price to appear in the page's text.
+- **The rendered page** is read again and kept only if it has a price.
+  The row's source says "(rendered)".
+- **Limits in practice:**
+  - **Target's** product page renders, but its price service doesn't answer
+    this browser, even over the US proxy; other parts of the page say they
+    "aren't loading" either. Getting through would mean evading its bot
+    checks, which this project doesn't do.
+  - **Costco Same-Day** stays an empty app shell without a delivery
+    location.
+
 **Reviews.** Ratings and review lines come with each store's product page:
 - **Star breakdowns** ("5★ 73% · 4★ 15% …") are read by the grounded
   model and only kept if the page prints them.
@@ -664,8 +679,11 @@ completes it.
 - [x] **Decision model for unsure matches.** System One settles the rules'
   unsure rows: 58/60 same products accepted (from 55), 0 wrong ones; it may
   not overrule an edition word.
-- [ ] **Prices filled in by JavaScript** (Target, Costco Same-Day): read
-  them in the browser within the browser budget.
+- [x] **Prices filled in by JavaScript.** A product page with no price is
+  rendered in the browser (within the browser budget), scrolled, and
+  awaited for up to 10 s for a price. This doesn't reach Target (its price
+  service won't answer this browser) or Costco Same-Day (needs a delivery
+  location); see [limits](#comparing-one-product-across-stores).
 - [ ] **Recipes learn more fields**: stock, condition, shipping, specs.
 - [ ] **Review the 46 judge-eval cases** in `eval/data/review.csv`
   (needs a person).
