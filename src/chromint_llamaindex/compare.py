@@ -224,7 +224,7 @@ class Result:
                 return r.note
             if r.page_type == "product":
                 return "a product page with no name or price in its HTML (filled in by JavaScript?)"
-            return f"a {r.page_type} page"
+            return f"{'an' if r.page_type[:1] in 'aeiou' else 'a'} {r.page_type} page"
 
         unread = [(r.store, why(r)) for r in self.rows if not r.product]
         if unread or self.skipped:
@@ -416,7 +416,11 @@ class Comparison:
             row.via = f.tier or "blocked"
             if not f.ok:
                 row.page_type = f.verdict.page_kind if f.verdict else "error"
-                row.note = f"couldn't read it ({row.page_type}; {f.trace()})"
+                errors = [a.error for a in f.attempts if a.error and a.error != "browser budget used up"]
+                if f.verdict is None and errors:
+                    row.note = f"connection failed ({errors[0][:90]})"
+                else:
+                    row.note = f"couldn't read it ({row.page_type}; {f.trace()})"
                 return
             page_type, product, notes = await read_product(
                 f.final_url, f.html, recipes=self.recipes, llm=llm)  # fmt: skip
@@ -424,6 +428,9 @@ class Comparison:
             if notes.get("stale_recipe"):
                 row.note = f"recipe stale (missed {', '.join(notes['stale_recipe'])})"
             row.url, row.page_type = f.final_url, page_type
+            if page_type == "product" and product is not None and product.price is None and product.stock is None:
+                row.note = "a product page with no price or stock on it"
+                product = None
             if page_type == "product" and product is not None:
                 row.product = product
                 row.match, row.why = ident.match(product) if ident else ("exact", "reference")
@@ -435,7 +442,8 @@ class Comparison:
             nxt = _best_link(f.html, f.final_url, ident, tried) if ident else None
             if nxt is None:
                 if page_type not in ("product",):
-                    row.note = row.note or f"a {page_type} page with no link to the product"
+                    article = "an" if page_type[:1] in "aeiou" else "a"
+                    row.note = row.note or f"{article} {page_type} page with no link to the product"
                 return
             url = nxt
 

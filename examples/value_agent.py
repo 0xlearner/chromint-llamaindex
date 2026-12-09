@@ -45,6 +45,10 @@ async def main() -> None:
         m = doc.metadata
         print(f"{m['fetched_via']:8} {m.get('page_kind', ''):22} {m.get('seconds', '?'):>5}s  "
               f"{m.get('trace', '')}\n         {m['url'][:90]}")  # fmt: skip
+        if m["fetched_via"] == "compare":  # what happened inside the comparison
+            for line in doc.text.splitlines():
+                if line.startswith(("Used:", "Stopped", "- ", "Cheapest", "New recipe")):
+                    print(f"         {line[:110]}")
     print(f"total {time.monotonic() - start:.0f}s")
 
 

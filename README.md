@@ -489,8 +489,13 @@ recipes never run before a person approves them.
 In the order they're being done. Each is checked off in the commit that
 completes it.
 
-- [ ] **Agent end to end with `compare_product`.** Run the value agent on
-  a real question with the new tool and prompt, and fix what breaks.
+- [x] **Agent end to end with `compare_product`.** "Is the Logitech MX
+  Master 3S good value right now?" over the US proxy: one comparison (7
+  stores matched, the Walmart row read by its approved recipe with no model
+  call), the Amazon page, two reviews; 91 s. Fixed on the way: product
+  pages with no price or stock are listed as not compared instead of as
+  rows, connection failures say so (the proxy resets Best Buy), and
+  `examples/value_agent.py` prints what happened inside the comparison.
 - [ ] **Extraction and matching eval.** Hand-label product pages (fields)
   and store/product pairs (same product or not); score recipe vs declared
   data vs model per field, and the matcher's exact/likely/unsure/different.
