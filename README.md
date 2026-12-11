@@ -544,7 +544,7 @@ JSON such as Walmart's `__NEXT_DATA__`. It's data, not code.
 
 | Site | Pages | Fields | Reads from | Reviewed |
 |---|---|---|---|---|
-| www.walmart.com | `/ip/…` product pages | name, brand, price, rating, review count, currency | the `<h1>` and `__NEXT_DATA__` | 2026-12-09, 6 sample pages |
+| www.walmart.com | `/ip/…` product pages | name, brand, price, stock, condition, rating, review count, specs, currency | the `<h1>` and `__NEXT_DATA__` | 2026-12-11, 6 sample pages |
 
 **Walmart** was the first recipe through the whole loop:
 - **Samples:** 2 pages saved by comparison runs (Walmart needed the
@@ -556,10 +556,13 @@ JSON such as Walmart's `__NEXT_DATA__`. It's data, not code.
 - **The extractor was wrong, not the recipe.** The model's review counts
   were off on some pages (44 for "44.5K"), and the recipe reads the exact
   `totalReviewCount` (44,571).
-- **Not learned:** stock and condition, because the samples disagreed.
-  The model still fills those for Walmart pages.
-- **Effect:** a Walmart product page now needs no model call for its name
-  or price. That's faster, free, and exact.
+- **Stock, condition and specs** (relearned 2026-12-11): stock from
+  `availabilityStatus`, condition from `gradingLabel` (open box, and
+  "Restored" as refurbished), and the full spec list (20–24 per page)
+  from `idml.specifications`. The first recipe left stock and condition
+  out because the model's values disagreed; read as codes, they agree.
+- **Effect:** a Walmart product page needs no model call at all. That's
+  faster, free, and exact.
 
 `tests/test_recipes.py` checks every approved recipe against the pages it
 was reviewed with, so a recipe edit that breaks a field fails the tests.
@@ -733,7 +736,7 @@ completes it.
   Costco Same-Day ($56.72) read live from a residential IP; Target's price
   service doesn't answer over the proxy.
 - [x] **Recipes learn more fields**: stock, condition, shipping, specs.
-  Rebuilt from Walmart's 6 samples, a proposal (not yet reviewed) reads
+  Rebuilt from Walmart's 6 samples, the approved recipe reads
   stock from `availabilityStatus`, condition from `gradingLabel` (open
   box, and "Restored" as refurbished, which the model missed) and 20–24
   specs per page from `idml.specifications`, where the model had listed

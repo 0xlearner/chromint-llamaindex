@@ -4,8 +4,32 @@
   "name": "Restored Sony WH1000XM5/S Wireless Bluetooth Over-Ear Noise Canceling Headphones, White",
   "brand": "Sony",
   "price": 199.99,
+  "stock": "out_of_stock",
+  "condition": "refurbished",
   "rating": 4.4,
   "rating_count": 137,
+  "specs": {
+   "Battery life": "30 h",
+   "Headphone style": "Over-Ear",
+   "Noise control technology": "Active Noise Cancellation",
+   "Wireless": "Y",
+   "Wireless technology": "Bluetooth",
+   "Features": "Built-in Microphone",
+   "Brand": "Sony",
+   "Rec. use": "Casual Listening",
+   "Works with": "iPads",
+   "Assembled product weight": "1.6 lb",
+   "Color": "White",
+   "Battery consumption type": "Integrated Rechargeable Battery",
+   "Power type": "Battery",
+   "Maximum transmission range": "1 ft",
+   "Virtual assistant": "Alexa",
+   "Cord length": "1 in",
+   "Material": "Leather",
+   "Headphone type": "Over-Ear Headphones",
+   "Has written warranty": "No",
+   "Model name": "WH1000XM5/S"
+  },
   "currency": "USD"
  }
 }
