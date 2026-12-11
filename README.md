@@ -46,6 +46,11 @@ expensive on every page. chromint-llamaindex fetches over HTTP when it can,
 knows when it got the real page, uses a browser only when one would help,
 and tells you which it did.
 
+Four of these come as runnable agents in
+[examples/scenarios/](examples/scenarios/README.md): procurement,
+competitor watch, voice of the customer and marketplace research, each
+with a README and transcripts of real runs.
+
 **Purchase and procurement decisions.** "Is this worth buying, and where?"
 for consumers, or "which of these three models should we standardize on?"
 for an IT or office-supplies buyer. The agent combines store prices across
