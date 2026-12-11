@@ -1,0 +1,8 @@
+{
+ "url": "https://www.dell.com/en-us/shop/client-audio-video/apd/sony-noise-canceling-headphones/4pd7d5/265668",
+ "expect": {
+  "name": "Sony Noise Canceling Headphones",
+  "sku": "4pd7d5",
+  "price": 49.99
+ }
+}

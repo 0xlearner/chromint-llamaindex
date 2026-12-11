@@ -1,0 +1,28 @@
+{
+ "url": "https://www.staples.com/apple-watch-series-9-45mm-midnight-aluminum-mr9a3ll-a/product_24580524",
+ "expect": {
+  "name": "Apple Watch Series 9 (GPS) Smartwatch, 45mm, Midnight Aluminum Case with Midnight Sport Band, M/L (MR9A3LW/A)",
+  "brand": "Apple",
+  "model": "MR9A3LW/A",
+  "mpn": "MR9A3LW/A",
+  "sku": "24580524",
+  "price": 424.49,
+  "condition": "new",
+  "seller": "@staples",
+  "rating": 3.0,
+  "rating_count": 2,
+  "specs": {
+   "Smart Watch & Accessory Type": "Smart Watch",
+   "Series or Collection": "Series 9 (GPS)",
+   "Touch-Screen": "Touch-Screen",
+   "Tracker OS Compatibility": "iOS",
+   "True Color": "Midnight",
+   "Screen Size in Millimeters": "45",
+   "Weight (Ounces)": "1.365",
+   "Depth in Inches": "0.42",
+   "Height in Inches": "1.77",
+   "Width in Inches": "1.5"
+  },
+  "currency": "USD"
+ }
+}

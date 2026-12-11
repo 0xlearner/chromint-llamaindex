@@ -456,3 +456,25 @@ def test_a_zero_price_is_not_a_sample(tmp_path):
     assert recipes.save_sample(s.url, s.html, free, "product", tmp_path) is False
     assert recipes.save_sample(s.url, s.html, s.want, "product", tmp_path) is True
     assert len(list((tmp_path / "samples").rglob("*.json"))) == 1
+
+
+async def test_a_price_only_recipe_is_not_stale_for_the_name(tmp_path, monkeypatch):
+    """Verizon's and Razer's recipes read the price but not the name, which
+    the model reads. Finding no name is what they do, not a site change."""
+    from chromint_llamaindex import productpage
+
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "shop.test.yaml").write_text(
+        "host: shop.test\nurl_pattern: ^/p/\nfields:\n  price: {xpath: '//b[@class=\"cost\"]', read: money}\n")
+    approved = recipes.Recipes(tmp_path / "pkg", tmp_path / "work")
+    html = '<html><body><h2>Gale Fan G2</h2><b class="cost">$31.00</b></body></html>'
+
+    async def fake_extract(html, url, client, title=None):
+        p = Product(url=url, name="Gale Fan G2", price=31.0, currency="USD", stock="in_stock")
+        p.sources = {"name": "llm", "price": "llm", "currency": "llm", "stock": "llm"}
+        return "product", p
+
+    monkeypatch.setattr(productpage.llm_extract, "extract", fake_extract)
+    _, p, notes = await productpage.read_product("https://shop.test/p/1", html, recipes=approved, llm=object())
+    assert (p.name, p.price, p.sources["price"]) == ("Gale Fan G2", 31.0, "recipe")
+    assert "stale_recipe" not in notes and not (tmp_path / "work" / "stale").exists()

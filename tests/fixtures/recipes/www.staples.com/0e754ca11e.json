@@ -1,0 +1,34 @@
+{
+ "url": "https://www.staples.com/sony-wireless-on-ear-headphones-bluetooth-black-whch520-b/product_24580453",
+ "expect": {
+  "name": "Sony Wireless On-Ear Headphones, Bluetooth, Black (WHCH520/B)",
+  "brand": "Sony",
+  "model": "WHCH520/B",
+  "mpn": "WHCH520/B",
+  "sku": "24580453",
+  "price": 72.99,
+  "condition": "new",
+  "seller": "@staples",
+  "rating": 4.34,
+  "rating_count": 32,
+  "specs": {
+   "Weight (lbs.)": "0.32",
+   "Warranty Information": "1 Year",
+   "Headphone Volume Control": "Yes",
+   "Bluetooth Profile": "A2DP/AVRCP/HFP/HSP",
+   "Noise Cancellation": "Ambient Sound",
+   "Sound Output": "Stereo",
+   "Bluetooth Version": "5.2",
+   "Wireless or Wired": "Wireless",
+   "Built-In Microphone": "Yes",
+   "Bluetooth Compatible": "Yes",
+   "True Color": "Black",
+   "Battery Life (up to hours)": "50",
+   "Headphone Type": "On-Ear",
+   "Driver Unit (mm)": "30",
+   "Wireless (Feet)": "33",
+   "Color Family": "Black"
+  },
+  "currency": "USD"
+ }
+}

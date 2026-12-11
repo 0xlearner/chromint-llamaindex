@@ -1,0 +1,12 @@
+{
+ "url": "https://www.sweetwater.com/store/detail/HD280Pro--sennheiser-hd-280-pro-closed-back-studio-and-live-monitoring-headphones",
+ "expect": {
+  "name": "Sennheiser HD 280 Pro Studio Headphones",
+  "brand": "Sennheiser",
+  "mpn": "506845",
+  "sku": "HD280Pro",
+  "price": 79.0,
+  "condition": "new",
+  "currency": "USD"
+ }
+}

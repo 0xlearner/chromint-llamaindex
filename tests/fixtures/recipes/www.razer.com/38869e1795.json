@@ -1,0 +1,10 @@
+{
+ "url": "https://www.razer.com/gaming-mice/razer-deathadder-v3-hyperspeed/RZ01-05140100-R3U1",
+ "expect": {
+  "brand": "@Razer",
+  "price": 79.99,
+  "rating": 4.9,
+  "rating_count": 20,
+  "currency": "USD"
+ }
+}

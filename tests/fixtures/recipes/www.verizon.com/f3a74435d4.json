@@ -1,0 +1,7 @@
+{
+ "url": "https://www.verizon.com/products/apple-airpods-pro-3/",
+ "expect": {
+  "price": 199.0,
+  "rating": 4.2
+ }
+}

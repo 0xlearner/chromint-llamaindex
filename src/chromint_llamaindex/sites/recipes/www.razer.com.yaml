@@ -1,0 +1,23 @@
+host: www.razer.com
+url_pattern: ^/gaming\-mice/
+fields:
+  brand:
+    xpath: //meta[@name="twitter:site"]
+    attr: content
+  price:
+    xpath: //div[contains(concat(" ",normalize-space(@class)," ")," price ")]
+  rating:
+    json: //script[@id="ng-state"]
+    path: razerBtoFooter.averageRating
+  rating_count:
+    json: //script[@id="ng-state"]
+    path: razerBtoFooter.totalReviewed
+  currency:
+    const: USD
+status: approved
+built: '2026-12-11'
+samples:
+- https://www.razer.com/gaming-mice/razer-deathadder-v3/RZ01-04640100-R3U1
+- https://www.razer.com/gaming-mice/razer-deathadder-v3-hyperspeed/RZ01-05140100-R3U1
+- https://www.razer.com/gaming-mice/razer-pro-click-v2/RZ01-03900100-R3U1
+reviewed: '2026-12-11'

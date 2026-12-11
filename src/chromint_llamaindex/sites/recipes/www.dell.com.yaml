@@ -1,0 +1,19 @@
+host: www.dell.com
+url_pattern: ^/en\-us/
+fields:
+  name:
+    xpath: //*[@id="hero_section"]//span
+  sku:
+    xpath: //meta[@name="modelid"]
+    attr: content
+  price:
+    xpath: //div[@id="snp-product-data"]
+    attr: data-base-pd-price
+status: approved
+built: '2026-12-11'
+samples:
+- https://www.dell.com/en-us/shop/client-audio-video/apd/bose-quietcomfort-ultra-2nd-gen-headset-black/8w06r2/890101-0100
+- https://www.dell.com/en-us/shop/client-audio-video/apd/sony-noise-canceling-headphones/4pd7d5/265668
+- https://www.dell.com/en-us/shop/home-entertainment/apd/bose-quietcomfort-headphones-2nd-gen-black/f72k06/895491-0100
+- https://www.dell.com/en-us/shop/client-audio-video/apd/sony-pulse-elite-wireless-headset-white/gcm4ck/1000047817
+reviewed: '2026-12-11'

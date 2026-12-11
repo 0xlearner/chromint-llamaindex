@@ -75,7 +75,9 @@ async def read_product(
     if page_type == "product":
         product = product.fill(declared) if product else declared
     if recipe and product and product.price is not None:
-        missed = [f for f in REQUIRED if product.sources.get(f) != "recipe"]
+        # Stale means the recipe lost a field it reads: a price-only recipe
+        # (the model reads the name) isn't stale for not finding the name.
+        missed = [f for f in REQUIRED if f in recipe.fields and product.sources.get(f) != "recipe"]
         if missed and recipes:  # the page has them, the recipe no longer finds them
             recipes.mark_stale(recipe, url, missed)
             notes["stale_recipe"] = missed

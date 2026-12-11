@@ -1,0 +1,31 @@
+host: www.sweetwater.com
+url_pattern: ^/store/
+fields:
+  name:
+    xpath: //meta[@name="keywords"]
+    attr: content
+  brand:
+    xpath: //meta[@name="product:brand"]
+    attr: content
+  mpn:
+    xpath: //meta[@name="product:mfr_part_no"]
+    attr: content
+  sku:
+    json: //script[@id="client-page-init-config"]
+    path: itemId
+  price:
+    xpath: //meta[@name="product:price:amount"]
+    attr: content
+  condition:
+    xpath: //*[@id="app-highlight-new"]//h3
+    read: condition
+  currency:
+    const: USD
+status: approved
+built: '2026-12-11'
+samples:
+- https://www.sweetwater.com/store/detail/ATHM20x--audio-technica-ath-m20x-closed-back-monitoring-headphones
+- https://www.sweetwater.com/store/detail/HD280Pro--sennheiser-hd-280-pro-closed-back-studio-and-live-monitoring-headphones
+- https://www.sweetwater.com/store/detail/QCHPG2Blk--bose-quietcomfort-wireless-headphones-2nd-gen-black
+- https://www.sweetwater.com/store/detail/QCUltraHPBlk--bose-quietcomfort-ultra-headphones-second-generation-black
+reviewed: '2026-12-11'

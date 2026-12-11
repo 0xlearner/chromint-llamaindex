@@ -1,0 +1,12 @@
+{
+ "url": "https://www.sweetwater.com/store/detail/QCUltraHPBlk--bose-quietcomfort-ultra-headphones-second-generation-black",
+ "expect": {
+  "name": "Bose QuietComfort Ultra Headphones (2nd Gen) - Black",
+  "brand": "Bose",
+  "mpn": "890101-0100",
+  "sku": "QCUltraHPBlk",
+  "price": 349.0,
+  "condition": "new",
+  "currency": "USD"
+ }
+}

@@ -1,0 +1,12 @@
+{
+ "url": "https://www.sweetwater.com/store/detail/ATHM20x--audio-technica-ath-m20x-closed-back-monitoring-headphones",
+ "expect": {
+  "name": "Audio-Technica ATH-M20x Closed-back Monitoring Headphones - Black",
+  "brand": "Audio-Technica",
+  "mpn": "ATH-M20x",
+  "sku": "ATHM20x",
+  "price": 49.0,
+  "condition": "new",
+  "currency": "USD"
+ }
+}

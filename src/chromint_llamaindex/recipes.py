@@ -556,7 +556,8 @@ def propose(host: str, work: Path = WORK) -> Path | None:
         return None
     recipe, report = build(host, got[:-1], got[-1:])
     if not recipe.fields or not set(REQUIRED) <= set(recipe.fields):
-        report["result"] = "no usable recipe (price and name are required)"
+        report["result"] = ("partial recipe: without both price and name, the model still reads "
+                            "each page; approve only if what it reads is worth it")
     recipe.info = {"status": "proposed", "built": date.today().isoformat(), "samples": [s.url for s in got]}
     d = work / "proposed"
     d.mkdir(parents=True, exist_ok=True)

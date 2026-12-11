@@ -1,0 +1,7 @@
+{
+ "url": "https://www.verizon.com/products/apple-airpods-4/",
+ "expect": {
+  "price": 109.99,
+  "rating": 3.9
+ }
+}

@@ -537,8 +537,12 @@ JSON such as Walmart's `__NEXT_DATA__`. It's data, not code.
     approved it; `tests/test_recipes.py` checks them. You commit it.
   - **Reject** keeps the site from being proposed again.
   - **Proposals never run.**
+- **Partial recipes.** A recipe needn't read everything. One that reads
+  the price but not the name (Verizon, Razer) is marked as partial in
+  the report: the model still reads those pages for the rest, and the
+  recipe makes the price exact.
 - **Staleness.** If an approved recipe stops finding the price or name on
-  a page that has them, the run falls back to the generic steps and
+  a page that has them (only the ones it reads), the run falls back to the generic steps and
   marks the recipe stale. That also archives the site's old samples, so
   the repair learns only from pages of the changed site. Once there are 3
   new ones, a repair proposal comes up for review. Approving it replaces
@@ -554,6 +558,11 @@ JSON such as Walmart's `__NEXT_DATA__`. It's data, not code.
 | Site | Pages | Fields | Reads from | Reviewed |
 |---|---|---|---|---|
 | www.walmart.com | `/ip/…` product pages | name, brand, price, stock, condition, rating, review count, specs, currency | the `<h1>` and `__NEXT_DATA__` | 2026-12-11, 6 sample pages |
+| www.staples.com | product pages | name, brand, model, MPN, SKU, price, condition, seller, rating, review count, specs (10–32), currency | the `<h1>` and `__NEXT_DATA__` | 2026-12-11, 5 pages |
+| www.sweetwater.com | `/store/…` | name, brand, MPN, SKU, price, condition, currency | `product:*` meta tags and the page's init config | 2026-12-11, 4 pages |
+| www.dell.com | `/en-us/…` | name, SKU, price | the hero section, `modelid` meta, `snp-product-data` | 2026-12-11, 4 pages |
+| www.verizon.com | `/products/…` | price, rating (partial) | `data-testid` text and the reviews panel | 2026-12-11, 6 pages |
+| www.razer.com | `/gaming-mice/…` | brand, price, rating, review count (partial) | the price block and Angular's `ng-state` JSON | 2026-12-11, 3 pages |
 
 **Walmart** was the first recipe through the whole loop:
 - **Samples:** 2 pages saved by comparison runs (Walmart needed the
@@ -573,15 +582,84 @@ JSON such as Walmart's `__NEXT_DATA__`. It's data, not code.
 - **Effect:** a Walmart product page needs no model call at all. That's
   faster, free, and exact.
 
+**The second batch** (2026-12-11) went through the same loop for nine
+stores; five were approved. Turned down, with why:
+- **GameStop:** its "stock" was a hidden field that reads out of stock on
+  every page, and its price locator failed on the held-out page.
+- **Logitech:** the price sits in a JavaScript object literal
+  (`pricing:{list:99.99,sale:89.99}`), not JSON, and the price element
+  carries only layout classes. There was nothing stable to learn.
+- **Instant Pot:** the page's JSON-LD already gives the generic steps the
+  price, so the recipe added only name and brand. Its first samples were
+  products not for sale, priced 0.00 by Shopify; such pages are no
+  longer kept as samples.
+- **Target:** generated CSS class names, and over a proxy its pages show
+  no price, so there were too few samples.
+
 `tests/test_recipes.py` checks every approved recipe against the pages it
 was reviewed with, so a recipe edit that breaks a field fails the tests.
 
+#### Adding a recipe through the loop
+
+Samples come in two ways: comparison runs keep every page the model had
+to read, and `sample` fetches pages on purpose. For a new store:
+
+```bash
+R="python -m chromint_llamaindex.recipes"
+
+# 1. Samples: a product page, plus up to 3 sibling product pages it links to.
+#    If a site's links don't lead to siblings, give 3-5 product URLs one
+#    at a time with --extra 0 (from a search, or the store's own listing).
+$R sample https://www.sweetwater.com/store/detail/HD280Pro--sennheiser-hd-280-pro-closed-back-studio-and-live-monitoring-headphones
+$R sample --extra 0 https://www.sweetwater.com/store/detail/ATHM20x--audio-technica-ath-m20x-closed-back-monitoring-headphones
+
+# 2. Propose: learn on all samples but one, check on the one left out.
+$R propose www.sweetwater.com        # -> .recipes/proposed/www.sweetwater.com.md
+
+# 3. Review: every field, its locator and its value on every page (✓/✗),
+#    then approve or reject. Approving moves the recipe into the package
+#    and its pages into tests/fixtures/recipes/.
+$R review www.sweetwater.com
+
+# 4. Commit the recipe and its fixtures; the tests check them.
+pytest tests/test_recipes.py
+git add src/chromint_llamaindex/sites/recipes tests/fixtures/recipes
+
+$R list                              # samples, proposals, approved, stale
 ```
-python -m chromint_llamaindex.recipes list
-python -m chromint_llamaindex.recipes sample URL     # URL + 3 sibling product pages
-python -m chromint_llamaindex.recipes propose HOST
-python -m chromint_llamaindex.recipes review HOST    # --approve / --reject to skip the prompt
-```
+
+Things to look for in a review: a field right on every training page but
+wrong on the held-out one (not learned, and rightly), a value that is the
+same on every page (a hidden template field, like GameStop's stock), and
+locators on hashed class names (`styles_headlineXl__x1pvQ`), which break
+with the next site build.
+
+#### Parser or recipe?
+
+A **recipe** fits when the page is a product page from one template and
+each field sits at one place: an element, a meta tag, or a path in
+embedded JSON (`__NEXT_DATA__`, `ng-state`, JSON-LD). That's most stores.
+Recipes cost no code, are learned from pages and checked on one they
+weren't built from, are reviewed as data, and are repaired the same way
+when the site changes. The long tail of stores is recipe work.
+
+Write a **parser** (Python, under `sites/`) when reading the page takes
+logic, not a location:
+- **Choices between values.** Amazon's buy box against "other sellers",
+  a used offer shown first, a price in one of several layouts by A/B
+  test. A recipe reads one place; it can't decide which offer counts.
+- **Data a recipe can't address.** A JavaScript object literal (Logitech),
+  values computed from several parts, text that must be parsed into
+  structure (Amazon's review aspects, with mention counts and quotes, and
+  the star histogram).
+- **Pages that aren't one product.** Search results (Brave), listings,
+  an API response.
+- **A site the project leans on.** Amazon is read on nearly every run;
+  a parser there is worth its upkeep, and its own tests pin it down.
+
+Start with the loop. If the report shows a field that no single locator
+reads right, or the fields that matter are the ones it can't learn, that
+site needs a parser.
 
 ## Findings worth knowing
 

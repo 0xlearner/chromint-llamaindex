@@ -1,0 +1,7 @@
+{
+ "url": "https://www.verizon.com/products/bose-quietcomfort-headphones/",
+ "expect": {
+  "price": 359.99,
+  "rating": 4.5
+ }
+}

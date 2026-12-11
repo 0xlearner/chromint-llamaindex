@@ -1,0 +1,42 @@
+{
+ "url": "https://www.staples.com/logitech-m510-wireless-optical-usb-mouse-black-910-001822/product_869261",
+ "expect": {
+  "name": "Logitech M510 Wireless Optical USB Mouse, Black (910-001822)",
+  "brand": "Logitech",
+  "model": "910-001822",
+  "mpn": "910-001822",
+  "sku": "869261",
+  "price": 27.99,
+  "condition": "new",
+  "seller": "@staples",
+  "rating": 4.51,
+  "rating_count": 2481,
+  "specs": {
+   "Required Battery Size": "AA",
+   "Mouse Style": "Traditional",
+   "Mouse Tracking Method": "Optical",
+   "Pack Qty": "1",
+   "Multi-Device Support Type": "Single Device",
+   "Designed for Gaming": "No",
+   "Material of Item": "Plastic",
+   "Depth in Inches": "1.61",
+   "Mouse Operation": "Button(s) with scroll wheel",
+   "Warranty Information": "3 Year",
+   "Series or Collection": "M510",
+   "Wireless or Wired": "Wireless",
+   "OS Compatibility": "Apple MacOS, Microsoft Windows",
+   "Width in Inches": "2.56",
+   "Hand Orientation": "Right Handed",
+   "True Color": "Black",
+   "Height in Inches": "4.72",
+   "Mouse Number of Buttons": "7",
+   "Weight (Ounces)": "4.55",
+   "Bluetooth": "No",
+   "Interface Type": "USB",
+   "Batteries Included": "Yes",
+   "Movement Resolution (DPI)": "1000",
+   "Color Family": "Black"
+  },
+  "currency": "USD"
+ }
+}

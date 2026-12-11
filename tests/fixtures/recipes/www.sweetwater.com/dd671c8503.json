@@ -1,0 +1,12 @@
+{
+ "url": "https://www.sweetwater.com/store/detail/QCHPG2Blk--bose-quietcomfort-wireless-headphones-2nd-gen-black",
+ "expect": {
+  "name": "Bose QuietComfort Wireless Headphones (2nd Gen) - Black",
+  "brand": "Bose",
+  "mpn": "895491-0100",
+  "sku": "QCHPG2Blk",
+  "price": 219.0,
+  "condition": "new",
+  "currency": "USD"
+ }
+}

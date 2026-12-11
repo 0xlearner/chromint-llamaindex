@@ -1,0 +1,17 @@
+host: www.verizon.com
+url_pattern: ^/products/
+fields:
+  price:
+    xpath: //p[@data-testid="title-text"]
+  rating:
+    xpath: //*[@id="MiniPdPModal"]//p
+status: approved
+built: '2026-12-11'
+samples:
+- https://www.verizon.com/products/apple-airpods-max-headphones/
+- https://www.verizon.com/products/bose-quietcomfort-ultra-wireless-noise-canceling-over-the-ear-headphones/
+- https://www.verizon.com/products/sony-wh-1000xm5-wireless-noise-canceling-over-the-ear-headphones/
+- https://www.verizon.com/products/bose-quietcomfort-headphones/
+- https://www.verizon.com/products/apple-airpods-4/
+- https://www.verizon.com/products/apple-airpods-pro-3/
+reviewed: '2026-12-11'

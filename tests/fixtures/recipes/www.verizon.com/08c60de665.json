@@ -1,0 +1,7 @@
+{
+ "url": "https://www.verizon.com/products/apple-airpods-max-headphones/",
+ "expect": {
+  "price": 549.0,
+  "rating": 4.1
+ }
+}

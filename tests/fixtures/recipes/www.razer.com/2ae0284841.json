@@ -1,0 +1,10 @@
+{
+ "url": "https://www.razer.com/gaming-mice/razer-deathadder-v3/RZ01-04640100-R3U1",
+ "expect": {
+  "brand": "@Razer",
+  "price": 69.99,
+  "rating": 4.7,
+  "rating_count": 26,
+  "currency": "USD"
+ }
+}
