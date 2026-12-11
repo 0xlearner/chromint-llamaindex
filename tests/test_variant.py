@@ -40,12 +40,12 @@ def test_cheapest_is_the_wanted_variant():
     def row(store, price, color):
         r = StoreRow(store, store, 1, f"https://{store}/p", match="likely")
         r.product = Product(url=r.url, name="Sony WH-1000XM5", price=price, currency="USD", condition="new",
-                            stock="in_stock", color=color)  # fmt: skip
+                            stock="in_stock", color=color)
         r.variant, r.variant_why = want.check(r.product)
         return r
 
     res = Result("Sony WH-1000XM5 silver", Identity(want.base), want=want,
-                 rows=[row("a.com", 248.0, "Black"), row("b.com", 279.0, "Silver"), row("c.com", 265.0, None)])  # fmt: skip
+                 rows=[row("a.com", 248.0, "Black"), row("b.com", 279.0, "Silver"), row("c.com", 265.0, None)])
     assert res.cheapest().store == "b.com"  # confirmed silver beats a cheaper "maybe"
     md = res.to_markdown()
     assert "Variant wanted: silver" in md and "| Black ✗ |" in md and "a.com: color Black, wanted silver" in md
@@ -56,7 +56,7 @@ def test_cheapest_is_the_wanted_variant():
 
 def test_link_to_the_wanted_variant():
     html = ('<a href="/p/wh-1000xm5-black">Sony WH-1000XM5 Black</a>'
-            '<a href="/p/wh-1000xm5-silver">Sony WH-1000XM5 Silver</a><a href="/silver-deals">Silver deals</a>')  # fmt: skip
+            '<a href="/p/wh-1000xm5-silver">Sony WH-1000XM5 Silver</a><a href="/silver-deals">Silver deals</a>')
     ident = Identity("sony wh-1000xm5", models={"wh1000xm5"})
     want = Want.from_query("Sony WH-1000XM5 silver")
     got = _best_link(html, "https://shop.test/p/wh-1000xm5-black", ident, {"https://shop.test/p/wh-1000xm5-black"}, want)

@@ -70,6 +70,7 @@ def view(r: dict) -> str:
     except Exception:
         pass
     scripts, forms = o.counts()
+    body = re.sub(r"\s+", " ", body)[:1500]
     head = text[:6000]
     tail = f"\n[...]\n{text[-800:]}" if len(text) > 6800 else ""
     return (
@@ -77,7 +78,7 @@ def view(r: dict) -> str:
         f"Content-Type: {r.get('content_type')}\nTitle: {o.title() or '(none)'}\n"
         f"HTML: {len(r['html'])} chars, {scripts} scripts, {forms} forms; visible text: {len(text)} chars\n\n"
         f"Visible text:\n{head or '(none)'}{tail}\n\n"
-        f"Body HTML (scripts/styles removed, start):\n{re.sub(r'\s+', ' ', body)[:1500]}"
+        f"Body HTML (scripts/styles removed, start):\n{body}"
     )
 
 

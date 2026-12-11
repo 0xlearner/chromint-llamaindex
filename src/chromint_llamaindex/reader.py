@@ -13,6 +13,7 @@ agent can read why and move on.
 from __future__ import annotations
 
 import asyncio
+import functools
 import time
 from collections.abc import Iterable
 from datetime import datetime, timezone
@@ -22,12 +23,12 @@ from llama_index.core.readers.base import BaseReader
 from llama_index.core.schema import Document
 
 from . import sites
-from .sites import brave
 from .config import Settings
-from .productpage import read_offline
-from .recipes import Recipes
 from .judge import Observed
 from .ladder import Fetched, FetchLadder
+from .productpage import read_offline
+from .recipes import Recipes
+from .sites import brave
 
 #: Bookkeeping an LLM or an embedding gains nothing from.
 HIDDEN_KEYS = ["final_url", "status", "judge", "p_content", "trace", "fetched_at", "seconds"]
@@ -43,15 +44,24 @@ BLOCKED_AS = {
 }
 
 
-_RECIPES: Recipes | None = None
-
-
+@functools.cache
 def _recipes() -> Recipes:
     """The approved recipes, loaded once."""
-    global _RECIPES
-    if _RECIPES is None:
-        _RECIPES = Recipes()
-    return _RECIPES
+    return Recipes()
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _document(url: str, text: str, metadata: dict[str, Any]) -> Document:
+    return Document(
+        id_=url,
+        text=text,
+        metadata={k: v for k, v in metadata.items() if v is not None},
+        excluded_llm_metadata_keys=HIDDEN_KEYS,
+        excluded_embed_metadata_keys=HIDDEN_KEYS,
+    )
 
 
 def to_document(f: Fetched) -> Document:
@@ -68,7 +78,7 @@ def to_document(f: Fetched) -> Document:
         "p_content": round(v.p_content, 3) if v and v.p_content is not None else None,
         "trace": f.trace(),
         "seconds": round(sum(a.seconds for a in f.attempts), 1),
-        "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "fetched_at": _now(),
     }
     if f.ok:
         parsed = sites.parse(f.final_url, f.html)
@@ -84,14 +94,7 @@ def to_document(f: Fetched) -> Document:
         reason = v.reason if v else "no response"
         what = BLOCKED_AS.get(metadata["page_kind"], "something other than the page")
         text = f"Could not read {f.url}: got {what} ({reason}). Tried: {f.trace() or 'nothing'}."
-    metadata = {k: v for k, v in metadata.items() if v is not None}
-    return Document(
-        id_=f.url,
-        text=text,
-        metadata=metadata,
-        excluded_llm_metadata_keys=HIDDEN_KEYS,
-        excluded_embed_metadata_keys=HIDDEN_KEYS,
-    )
+    return _document(f.url, text, metadata)
 
 
 class ChromintWebReader(BaseReader):
@@ -114,7 +117,6 @@ class ChromintWebReader(BaseReader):
         self.settings = settings or Settings()
         if concurrency is not None:  # requests in flight overall; see HostPool
             self.settings.max_concurrency = concurrency
-        self.concurrency = self.settings.max_concurrency
         self.include_blocked = include_blocked
         self._ladder = ladder
         self._brave: brave.BraveSearch | None = None
@@ -137,9 +139,7 @@ class ChromintWebReader(BaseReader):
 
     async def aload_data(self, urls: str | list[str]) -> list[Document]:  # type: ignore[override]
         urls = [urls] if isinstance(urls, str) else list(dict.fromkeys(urls))
-        if self._ladder is None:
-            self._ladder = FetchLadder(self.settings)
-        ladder = self._ladder
+        ladder = self.ladder()
 
         # All at once: the ladder's HostPool caps requests overall and per
         # host, and spaces each host's requests with jitter.
@@ -158,7 +158,7 @@ class ChromintWebReader(BaseReader):
         start = time.monotonic()
         query = brave.query_of(url)
         metadata: dict[str, Any] = {"url": url, "title": f"Brave Search: {query}",
-                                    "parser": "brave", "fetched_via": "http"}  # fmt: skip
+                                    "parser": "brave", "fetched_via": "http"}
         try:
             page = await self._brave.search(query)
         except brave.BraveBlocked as exc:
@@ -170,7 +170,7 @@ class ChromintWebReader(BaseReader):
                 blocked=False, page_kind="content", trace="brave:__data.json",
                 search_query=query, search_country=page.country,
                 result_count=len(page.results), store_count=len(stores),
-            )  # fmt: skip
+            )
             if stores:
                 cheapest = min(stores, key=lambda x: x.price or float("inf"))
                 metadata.update(
@@ -181,19 +181,13 @@ class ChromintWebReader(BaseReader):
                     top_store=stores[0].store, top_store_position=stores[0].position,
                     cheapest_store=cheapest.store, cheapest_store_price=cheapest.price,
                     cheapest_store_position=cheapest.position,
-                )  # fmt: skip
+                )
             text = brave.to_markdown(page)
         metadata["seconds"] = round(time.monotonic() - start, 1)
-        metadata["fetched_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        metadata["fetched_at"] = _now()
         if metadata["blocked"]:
             metadata["fetched_via"] = "blocked"
-        return Document(
-            id_=url,
-            text=text,
-            metadata={k: v for k, v in metadata.items() if v is not None},
-            excluded_llm_metadata_keys=HIDDEN_KEYS,
-            excluded_embed_metadata_keys=HIDDEN_KEYS,
-        )
+        return _document(url, text, metadata)
 
     def load_data(self, urls: str | list[str]) -> list[Document]:  # type: ignore[override]
         try:
@@ -204,9 +198,7 @@ class ChromintWebReader(BaseReader):
             raise RuntimeError("inside an event loop: use `await reader.aload_data(...)`")
 
         async def run() -> list[Document]:
-            async with ChromintWebReader(
-                self.settings, concurrency=self.concurrency, include_blocked=self.include_blocked
-            ) as reader:
+            async with ChromintWebReader(self.settings, include_blocked=self.include_blocked) as reader:
                 return await reader.aload_data(urls)
 
         return asyncio.run(run())

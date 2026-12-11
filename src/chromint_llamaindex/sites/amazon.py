@@ -15,18 +15,19 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 
-from lxml import html as lxml_html
-
 from .. import stock
+from ..parsing import html_tree
 from ..product import FIELDS, Product
 from ..variant import size_of
 
+#: A product ASIN ("B0" and 8 more) or a book's ISBN-10.
+_ASIN = re.compile(r"B0[A-Z0-9]{8}|\d{9}[\dX]")
 _ASIN_PATH = re.compile(r"/(?:dp|gp/product|gp/aw/d)/([A-Z0-9]{10})(?:[/?]|$)")
 _MENTIONS = re.compile(r"([\d,]+) customers mention [^,]+, ([\d,]+) positive, ([\d,]+) negative")
 _HISTOGRAM = re.compile(r"(\d+) percent of reviews have (\d) stars?")
 _QUOTE = re.compile(r'"(.+?)"\s*Read more')
 _SENTIMENTS = {"aspect-icon-positive": "positive", "aspect-icon-mixed": "mixed",
-               "aspect-icon-negative": "negative"}  # fmt: skip
+               "aspect-icon-negative": "negative"}
 
 
 @dataclass
@@ -78,6 +79,16 @@ def is_product_url(url: str) -> bool:
     return (parts.hostname or "").endswith("amazon.com") and bool(_ASIN_PATH.search(parts.path))
 
 
+def asin_url(value: str) -> str | None:
+    """The amazon.com product URL for an ASIN, or None if `value` isn't one."""
+    value = value.strip()
+    return f"https://www.amazon.com/dp/{value}" if _ASIN.fullmatch(value) else None
+
+
+def _currency_code(symbol: str | None) -> str | None:
+    return "USD" if symbol == "$" else symbol
+
+
 def _text(el: Any) -> str:
     return " ".join(el.text_content().split()) if el is not None else ""
 
@@ -105,9 +116,8 @@ def _money(text: str | None) -> tuple[float | None, str | None]:
 
 def parse_product(page: str, url: str = "") -> AmazonProduct | None:
     """The product page's facts; None if `page` isn't an Amazon product page."""
-    try:
-        root = lxml_html.document_fromstring(page)
-    except Exception:
+    root = html_tree(page)
+    if root is None:
         return None
     for junk in root.xpath("//script|//style|//noscript"):
         junk.drop_tree()
@@ -155,7 +165,7 @@ def parse_product(page: str, url: str = "") -> AmazonProduct | None:
         # Some pages leave #availability empty; a working buy box means it's for sale.
         buy = root.xpath('//*[@id="add-to-cart-button" or @id="buy-now-button"]')
         status = "in_stock" if buy else "out_of_stock" if root.xpath(
-            '//*[@id="outOfStock" or @id="outOfStockBuyBox_feature_div"]') else "unknown"  # fmt: skip
+            '//*[@id="outOfStock" or @id="outOfStockBuyBox_feature_div"]') else "unknown"
     used_only = bool(root.xpath('//*[@id="usedOnlyBuybox"]'))
     variant = {}
     for el in root.xpath('//*[starts-with(@id,"inline-twister-expanded-dimension-text-")]'):
@@ -188,6 +198,7 @@ def parse_product(page: str, url: str = "") -> AmazonProduct | None:
 
 def _aspects(root: Any) -> list[Aspect]:
     # The chips: name and sentiment icon, in Amazon's order.
+    names: dict[str, str] = {}  # lowercased -> as shown
     sentiment: dict[str, str | None] = {}
     for label in root.xpath('//*[@data-testid="aspect-list"]//*[@data-testid="aspect-label"]'):
         name = re.sub(r"\s*\([\d.,]+K?\)$", "", _text(label))
@@ -196,6 +207,7 @@ def _aspects(root: Any) -> list[Aspect]:
             icons = item.xpath('.//*[starts-with(@data-testid,"aspect-icon-")]/@data-testid')
             icon = icons[0] if icons else None
             item = item.getparent()
+        names.setdefault(name.lower(), name)
         sentiment[name.lower()] = _SENTIMENTS.get(icon or "")
     # The detail sheets: counts, a summary and quotes per aspect.
     aspects = []
@@ -208,7 +220,7 @@ def _aspects(root: Any) -> list[Aspect]:
         tail = _text(sheet).split(summary, 1)[-1] if summary else _text(sheet)
         aspects.append(
             Aspect(
-                name=next((n for n in _names(root) if n.lower() == key), key.capitalize()),
+                name=names.get(key, key.capitalize()),
                 sentiment=sentiment.get(key),
                 mentions=mentions,
                 positive=positive,
@@ -218,13 +230,6 @@ def _aspects(root: Any) -> list[Aspect]:
             )
         )
     return aspects
-
-
-def _names(root: Any) -> list[str]:
-    return [
-        re.sub(r"\s*\([\d.,]+K?\)$", "", _text(label))
-        for label in root.xpath('//*[@data-testid="aspect-list"]//*[@data-testid="aspect-label"]')
-    ]
 
 
 # ---- as a Document --------------------------------------------------------
@@ -244,7 +249,7 @@ def to_markdown(p: AmazonProduct, max_quotes: int = 2) -> str:
         facts.append(f"Price: not shown (delivery location: {p.deliver_to or 'unknown'})")
     stock_line = f"Stock: {p.stock_status}" + (f' ("{p.availability}")' if p.availability else "")
     facts += [stock_line, "Condition: used (only used offers in the buy box)" if p.condition == "used" else None,
-              p.bought_past_month]  # fmt: skip
+              p.bought_past_month]
     lines.append(" | ".join(f for f in facts if f))
 
     lines += ["", "## Ratings"]
@@ -259,7 +264,7 @@ def to_markdown(p: AmazonProduct, max_quotes: int = 2) -> str:
 
     if p.aspects:
         lines += ["", "## What customers mention", "",
-                  "| Aspect | Sentiment | Mentions | Positive | Negative |", "|---|---|---|---|---|"]  # fmt: skip
+                  "| Aspect | Sentiment | Mentions | Positive | Negative |", "|---|---|---|---|---|"]
         for a in p.aspects:
             share = f" ({100 * a.positive // a.mentions}%)" if a.positive and a.mentions else ""
             lines.append(
@@ -294,7 +299,7 @@ def to_product(p: AmazonProduct, url: str) -> Product:
     """As the store-neutral record (the review analysis stays Amazon's own)."""
     rec = Product(
         url=url, name=p.title, brand=p.brand, asin=p.asin, price=p.price,
-        currency={"$": "USD"}.get(p.currency or "", p.currency), list_price=p.list_price,
+        currency=_currency_code(p.currency), list_price=p.list_price,
         condition=p.condition, stock=p.stock_status, stock_left=p.stock_left,
         color=p.variant.get("color_name"),
         size=size_of(p.variant.get("size_name")) or (p.variant.get("size_name") if len(p.variant.get("size_name") or "") <= 12 else None),
@@ -305,7 +310,7 @@ def to_product(p: AmazonProduct, url: str) -> Product:
         best_offer_price=p.other_offers[1] if p.other_offers else None,
         best_offer_note="new & used" if p.other_offers else None,
         review_snippets=[q for a in p.aspects for q in a.quotes[:1]][:3],
-    )  # fmt: skip
+    )
     rec.sources = {f: "amazon" for f in FIELDS if getattr(rec, f) is not None}
     return rec
 
@@ -317,7 +322,7 @@ def metadata(p: AmazonProduct) -> dict[str, Any]:
         "product_name": p.title,
         "product_brand": p.brand,
         "product_price": p.price,
-        "product_currency": {"$": "USD"}.get(p.currency or "", p.currency),
+        "product_currency": _currency_code(p.currency),
         "product_list_price": p.list_price,
         "product_stock": p.stock_status,
         "product_stock_left": p.stock_left,

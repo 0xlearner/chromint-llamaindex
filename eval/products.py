@@ -45,8 +45,8 @@ from chromint_llamaindex.extract import structured
 from chromint_llamaindex.product import Product
 from chromint_llamaindex.productpage import read_product
 from chromint_llamaindex.recipes import Recipes, same
-from chromint_llamaindex.same import DIFFERENT, SAME
 from chromint_llamaindex.same import decide as same_decide
+from chromint_llamaindex.same import verdict as same_verdict
 
 DATA = Path(__file__).parent / "data"
 PAGES = DATA / "products"
@@ -94,7 +94,7 @@ async def label(client: httpx.AsyncClient, row: dict, page: str) -> dict:
             r = await client.post("https://api.deepseek.com/chat/completions", json={
                 "model": LABEL_MODEL, "temperature": 0, "response_format": {"type": "json_object"},
                 "messages": [{"role": "system", "content": RUBRIC.format(query=query)},
-                             {"role": "user", "content": f"URL: {row['final_url']}\n\nPage text:\n{text}"}]})  # fmt: skip
+                             {"role": "user", "content": f"URL: {row['final_url']}\n\nPage text:\n{text}"}]})
             r.raise_for_status()
             out = json.loads(r.json()["choices"][0]["message"]["content"])
             break
@@ -115,7 +115,7 @@ async def label(client: httpx.AsyncClient, row: dict, page: str) -> dict:
         else:
             fields[f] = None
     return {"id": row["id"], "query": query, "page_type": out.get("page_type"), "fields": fields,
-            "same": out.get("same"), "same_why": out.get("same_why")}  # fmt: skip
+            "same": out.get("same"), "same_why": out.get("same_why")}
 
 
 def as_value(field: str, v):
@@ -204,7 +204,7 @@ async def main() -> None:
                 "recipe": recipe.apply(page, url).to_dict() if recipe else None,
                 "pipeline": piped.to_dict() if piped else None, "pipeline_page_type": kind,
                 "asked_model": notes["asked_model"],
-            }  # fmt: skip
+            }
             cache[r["id"]] = out
             with cache_path.open("a") as f:
                 f.write(json.dumps(out) + "\n")
@@ -218,13 +218,13 @@ async def main() -> None:
     products = [(r, l, c) for r, l, c in rows if l.get("page_type") == "product"]
     print(f"\n{len(rows)} pages labeled: {sum(1 for _, l, _ in rows if l.get('page_type') == 'product')} product pages, "
           f"{sum(1 for _, l, _ in rows if l.get('page_type') != 'product')} other; "
-          f"{sum(1 for _, l, _ in rows if l.get('human'))} human-checked")  # fmt: skip
+          f"{sum(1 for _, l, _ in rows if l.get('human'))} human-checked")
 
     # Page type: does the pipeline call a product page a product page?
     pt = [(l.get("page_type") == "product", c["pipeline_page_type"] == "product") for _, l, c in rows]
     tp = sum(a and b for a, b in pt)
     print(f"product page detection: {tp}/{sum(a for a, _ in pt)} found, "
-          f"{sum(b and not a for a, b in pt)} non-product pages taken for products")  # fmt: skip
+          f"{sum(b and not a for a, b in pt)} non-product pages taken for products")
 
     print("\n== fields on product pages: right / wrong / missing (of pages that show the field) ==")
     methods = ("declared", "model", "pipeline")
@@ -250,7 +250,7 @@ async def main() -> None:
     if rec_rows:
         print(f"\nrecipe pages ({len(rec_rows)}):", ", ".join(
             f"{f} {sum(score(f, l['fields'].get(f), c['recipe'].get(f)) == 'right' for _, l, c in rec_rows)}/"
-            f"{sum(l['fields'].get(f) is not None for _, l, c in rec_rows)}" for f in ("name", "price", "rating", "rating_count")))  # fmt: skip
+            f"{sum(l['fields'].get(f) is not None for _, l, c in rec_rows)}" for f in ("name", "price", "rating", "rating_count")))
     asked = sum(c["asked_model"] for _, _, c in rows)
     print(f"pipeline asked the model on {asked}/{len(rows)} pages")
 
@@ -287,28 +287,27 @@ async def main() -> None:
             if v == "unsure":
                 unsure.append((r, l, p, why))
         async with httpx.AsyncClient(timeout=settings.decider_timeout) as http:
-            for r, l, p, why in unsure:
+            for r, l, p, _ in unsure:
                 if r["id"] not in dcache:
                     d = await same_decide(l["query"], p, settings, http)
                     dcache[r["id"]] = {"id": r["id"], "p": d.p_same, "relation": d.relation}
                     with dpath.open("a") as f:
                         f.write(json.dumps(dcache[r["id"]]) + "\n")
-        for r, l, p, why in unsure:  # the verdict rule, applied to the cached answers
+        for r, _, _, why in unsure:  # the verdict rule, applied to the cached answers
             c = dcache[r["id"]]
-            c["verdict"] = ("likely" if c["p"] >= SAME and c["relation"] == "same" and not why.startswith("name adds")
-                            else "different" if c["p"] <= DIFFERENT and c["relation"] != "same" else "unsure")  # fmt: skip
+            c["verdict"] = same_verdict(c["p"], c["relation"], may_promote=not why.startswith("name adds"))
         print(f"\nthe decision model on the {len(unsure)} unsure matches:")
         dt: dict[tuple[str, str], int] = {}
-        for r, l, p, _ in unsure:
+        for r, l, _, _ in unsure:
             truth = "same" if l["same"] == "same" else "not same"
             dt[(truth, dcache[r["id"]]["verdict"])] = dt.get((truth, dcache[r["id"]]["verdict"]), 0) + 1
             if (truth == "same") != (dcache[r["id"]]["verdict"] == "likely") and dcache[r["id"]]["verdict"] != "unsure":
                 review.append((r, l, "same", l["same"], f"decider {dcache[r['id']]['verdict']} "
-                               f"({dcache[r['id']]['relation']}, {dcache[r['id']]['p']:.2f})", "decider"))  # fmt: skip
+                               f"({dcache[r['id']]['relation']}, {dcache[r['id']]['p']:.2f})", "decider"))
         print(f"{'label':10}" + "".join(f"{v:>11}" for v in ("likely", "unsure", "different")))
         for truth in ("same", "not same"):
             print(f"{truth:10}" + "".join(f"{dt.get((truth, v), 0):>11}" for v in ("likely", "unsure", "different")))
-        for r, l, p, _ in unsure:
+        for r, l, _, _ in unsure:
             truth = "same" if l["same"] == "same" else "not same"
             v = dcache[r["id"]]["verdict"]
             table[(truth, "unsure")] -= 1
@@ -320,7 +319,7 @@ async def main() -> None:
     passed = sum(table.get(("not same", v), 0) for v in ("exact", "likely"))
     kept = sum(table.get(("same", v), 0) for v in ("exact", "likely"))
     print(f"wrong products let through as matches: {passed}; same products accepted: {kept}/"
-          f"{sum(table.get(('same', v), 0) for v in verdicts)}")  # fmt: skip
+          f"{sum(table.get(('same', v), 0) for v in verdicts)}")
 
     with (DATA / "products_review.csv").open("w", newline="") as f:
         w = csv.writer(f)
@@ -332,7 +331,7 @@ async def main() -> None:
 
 QUERIES = ["sony wh-1000xm5", "sony wh-1000xm5 price", "bose quietcomfort ultra headphones price",
            "apple airpods pro 2 price", "logitech mx master 3s price", "kindle paperwhite price",
-           "nintendo switch oled price", "dyson v15 detect price", "instant pot duo 7-in-1 price"]  # fmt: skip
+           "nintendo switch oled price", "dyson v15 detect price", "instant pot duo 7-in-1 price"]
 
 
 async def collect() -> None:
@@ -355,7 +354,7 @@ async def collect() -> None:
     async def one(i: int, u: str) -> None:
         f = await ladder.fetch(u)
         index.append({"id": i, "url": u, **urls[u], "status": f.status, "ok": f.ok, "final_url": f.final_url,
-                      "kind": f.verdict.page_kind if f.verdict else None})  # fmt: skip
+                      "kind": f.verdict.page_kind if f.verdict else None})
         if f.ok:
             with gzip.open(PAGES / f"{i:03d}.html.gz", "wt") as fh:
                 fh.write(f.html)

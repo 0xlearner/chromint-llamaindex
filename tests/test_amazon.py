@@ -83,7 +83,7 @@ def test_stock_and_condition(us):
     assert (meta["product_stock"], meta["product_stock_left"], meta["product_condition"]) == ("in_stock", 2, "used")
     gone = amazon.parse_product(
         '<span id="productTitle">X</span><div id="availability">Currently unavailable. We don\'t know when or if '
-        "this item will be back in stock.</div>", "https://www.amazon.com/dp/B000000001")  # fmt: skip
+        "this item will be back in stock.</div>", "https://www.amazon.com/dp/B000000001")
     assert gone.stock_status == "out_of_stock"
 
 

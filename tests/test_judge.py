@@ -39,7 +39,7 @@ def fake_decider(p_content, choice, probabilities=None):
             "is_content": {"type": "noul", "noul": p_content},
             "page_kind": {"type": "choice", "choice": choice, "confidence": 0.9,
                           "probabilities": probabilities or {choice: 0.9}},
-        }})  # fmt: skip
+        }})
 
     return httpx.AsyncClient(transport=httpx.MockTransport(handler))
 
@@ -65,5 +65,5 @@ async def test_decider_failure_falls_back_to_heuristics():
 def test_browser_proxy_splits_credentials():
     assert browser_proxy("socks5://us%40r:p%3Ass@gw.example:12321") == {
         "proxy": "socks5://gw.example:12321", "proxy_username": "us@r", "proxy_password": "p:ss",
-    }  # fmt: skip
+    }
     assert browser_proxy(None) == {}

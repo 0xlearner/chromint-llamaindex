@@ -2,7 +2,7 @@ import json
 
 from llama_index.core.schema import MetadataMode
 
-from chromint_llamaindex.extract import product_facts
+from chromint_llamaindex.extract import structured
 from chromint_llamaindex.judge import Verdict
 from chromint_llamaindex.ladder import Attempt, Fetched
 from chromint_llamaindex.reader import ChromintWebReader
@@ -21,7 +21,7 @@ LD = {
             "aggregateRating": {"@type": "AggregateRating", "ratingValue": "4.4", "reviewCount": 1520},
         },
     ],
-}  # fmt: skip
+}
 PAGE = (
     "<html><head><title>Sony WH-1000XM5 | Shop</title>"
     f'<script type="application/ld+json">{json.dumps(LD)}</script>'
@@ -30,7 +30,7 @@ PAGE = (
 
 
 def test_product_facts_from_json_ld():
-    assert product_facts(PAGE) == {
+    assert structured(PAGE).metadata() == {
         "product_name": "Sony WH-1000XM5",
         "product_brand": "Sony",
         "product_gtin": "4548736132597",
@@ -40,7 +40,7 @@ def test_product_facts_from_json_ld():
         "product_rating": 4.4,
         "product_rating_count": 1520,
     }
-    assert product_facts("<html><body>no data</body></html>") == {}
+    assert structured("<html><body>no data</body></html>") is None
 
 
 class FakeLadder:
@@ -58,7 +58,7 @@ def fetched(url, ok, tier, kind, html=PAGE, markdown="# Sony WH-1000XM5\n\nGreat
     v = Verdict(ok, kind, 0.97 if ok else 0.02, "decider", "P(content)=..")
     return Fetched(url, url, 200, html, markdown, "text/html", tier if ok else None, v,
                    [Attempt("http", 1.0, 403, Verdict(False, "access_denied", None, "heuristic")),
-                    Attempt(tier, 2.5, 200, v)])  # fmt: skip
+                    Attempt(tier, 2.5, 200, v)])
 
 
 async def test_reader_documents():
@@ -66,7 +66,7 @@ async def test_reader_documents():
     ladder = FakeLadder({
         ok_url: fetched(ok_url, True, "browser", "content"),
         wall_url: fetched(wall_url, False, "http", "login_wall"),
-    })  # fmt: skip
+    })
     reader = ChromintWebReader(ladder=ladder)
     docs = await reader.aload_data([ok_url, wall_url, ok_url])
     assert [d.id_ for d in docs] == [ok_url, wall_url]  # duplicates fetched once

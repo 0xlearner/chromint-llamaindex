@@ -50,7 +50,7 @@ async def main() -> None:
             ct = r.header("content-type")
             md = await asyncio.to_thread(to_markdown, html, ct, r.url)
             out = {**row, "status": r.status, "final_url": r.url, "content_type": ct,
-                   "html": html, "markdown": md}  # fmt: skip
+                   "html": html, "markdown": md}
         except ChromintError as exc:
             out = {**row, "error": f"{type(exc).__name__}: {str(exc)[:200]}"}
         done += 1

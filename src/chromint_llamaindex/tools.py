@@ -19,10 +19,10 @@ from llama_index.core.tools import FunctionTool
 
 from .compare import Budget, Comparison
 from .reader import HIDDEN_KEYS, ChromintWebReader
+from .sites import amazon
 
 #: Characters of a page handed to the LLM per read.
 MAX_CHARS = 8_000
-_ASIN = re.compile(r"^[A-Z0-9]{10}$")
 _LINK = re.compile(r"\]\((https?://[^)\s]{100,})\)")
 
 
@@ -95,9 +95,7 @@ def make_tools(
         each aspect (quality, sound, comfort, value for money, durability...)
         with positive/negative mention counts and review quotes. Full review
         pages need a sign-in; this is the review data available."""
-        value = url_or_asin.strip()
-        url = f"https://www.amazon.com/dp/{value}" if _ASIN.match(value) else value
-        return render(await fetch(url))
+        return render(await fetch(amazon.asin_url(url_or_asin) or url_or_asin.strip()))
 
     async def compare_product(product: str, color: str = "", size: str = "", capacity: str = "") -> str:
         """Compare one product across stores: finds stores with Brave, reads
@@ -116,7 +114,7 @@ def make_tools(
         doc = Document(id_=f"compare:{product}", text=result.to_markdown(),
                        metadata={"url": f"compare:{product}", "fetched_via": "compare",
                                  "seconds": round(result.used.get("seconds", 0), 1), **result.metadata()},
-                       excluded_llm_metadata_keys=HIDDEN_KEYS)  # fmt: skip
+                       excluded_llm_metadata_keys=HIDDEN_KEYS)
         log.docs.append(doc)
         return render(doc, 12_000)
 

@@ -36,12 +36,12 @@ from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import yaml
-from lxml import html as lxml_html
 
 from . import stock
+from .parsing import count, html_tree, number
 from .product import Product
 
 PACKAGE_DIR = Path(__file__).parent / "sites" / "recipes"
@@ -53,10 +53,10 @@ WORK = Path(".recipes")
 READ = {
     "price": "money", "list_price": "money", "rating": "number", "rating_count": "count",
     "stock": "stock", "condition": "condition",
-}  # fmt: skip
+}
 #: Fields a recipe learns (currency is learned as a constant).
 LEARN = ("name", "brand", "model", "gtin", "mpn", "sku", "price", "list_price",
-         "stock", "condition", "seller", "rating", "rating_count")  # fmt: skip
+         "stock", "condition", "seller", "rating", "rating_count")
 #: Days a rejected site isn't proposed again.
 REJECT_DAYS = 30
 #: Without these an applied recipe is considered broken (stale).
@@ -66,30 +66,13 @@ REQUIRED = ("name", "price")
 # ---- reading values -------------------------------------------------------
 
 
-def _number(value: Any) -> float | None:
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, (int, float)):
-        return float(value)
-    m = re.search(r"\d[\d,]*(?:\.\d+)?", str(value or ""))
-    return float(m.group(0).replace(",", "")) if m else None
-
-
-def _count(value: Any) -> int | None:
-    text = str(value or "")
-    if m := re.search(r"(\d+(?:\.\d)?)\s?[kK]\b", text):
-        return int(float(m.group(1)) * 1000)
-    n = _number(value)
-    return int(n) if n is not None else None
-
-
 def read(kind: str, value: Any) -> Any:
     if value is None:
         return None
-    if kind == "money" or kind == "number":
-        return _number(value)
+    if kind in ("money", "number"):
+        return number(value)
     if kind == "count":
-        return _count(value)
+        return count(value)
     if kind == "stock":
         status = stock.from_schema(value) if "schema.org" in str(value) else None
         return status or stock.from_text(str(value))[0]
@@ -114,13 +97,6 @@ def same(field_name: str, expected: Any, got: Any) -> bool:
 # ---- locating values ------------------------------------------------------
 
 
-def _tree(page: str) -> Any:
-    try:
-        return lxml_html.document_fromstring(page) if page.strip() else None
-    except Exception:
-        return None
-
-
 def _json_at(data: Any, path: str) -> Any:
     for part in re.findall(r"[^.\[\]]+|\[\d+\]", path):
         if part.startswith("["):
@@ -138,7 +114,7 @@ class Page:
 
     def __init__(self, html: str, url: str = "") -> None:
         self.html, self.url = html, url
-        self.root = _tree(html)
+        self.root = html_tree(html)
         self._json: dict[str, Any] = {}
 
     def json(self, script_xpath: str) -> Any:
@@ -197,7 +173,7 @@ class Recipe:
                 raw, _ = page.locate(loc)
                 if raw is not None:
                     p.stock, p.stock_left = stock.from_text(str(raw)) if "schema.org" not in str(raw) else (
-                        stock.from_schema(raw), None)  # fmt: skip
+                        stock.from_schema(raw), None)
             else:
                 setattr(p, name, page.value(name, loc))
         p.sources = {k: "recipe" for k in self.fields if getattr(p, k, None) is not None}
@@ -313,7 +289,7 @@ def _candidates_dom(page: Page, field_name: str, want: Any) -> list[dict[str, An
         if same(field_name, want, read(kind, text)):
             # The innermost element that still holds the value.
             if any(same(field_name, want, read(kind, " ".join(c.text_content().split())))
-                   for c in el if isinstance(c.tag, str)):  # fmt: skip
+                   for c in el if isinstance(c.tag, str)):
                 continue
             for rank, xp in _xpaths_for(el):
                 out.append((rank, {"xpath": xp}))
@@ -339,14 +315,7 @@ AGREE = 0.75
 
 
 def _agreement(field_name: str, loc: dict[str, Any], pages: list[tuple[Page, Any]]) -> list[bool]:
-    return [same(field_name, getattr(w, field_name), _read_field(p, field_name, loc)) for p, w in pages]
-
-
-def _read_field(page: Page, field_name: str, loc: dict[str, Any]) -> Any:
-    if field_name == "stock":
-        raw, _ = page.locate(loc)
-        return read("stock", raw)
-    return page.value(field_name, loc)
+    return [same(field_name, getattr(w, field_name), p.value(field_name, loc)) for p, w in pages]
 
 
 def _quality(field_name: str, loc: dict[str, Any], page: Page) -> tuple[int, int, int]:
@@ -373,7 +342,7 @@ def build(host: str, train: list[Sample], holdout: list[Sample]) -> tuple[Recipe
     report: dict[str, Any] = {"fields": {}, "dropped": {}}
     for name in LEARN:
         have = [(p, w) for p, w in pages if getattr(w, name) is not None
-                and not (name == "stock" and w.stock == "unknown")]  # fmt: skip
+                and not (name == "stock" and w.stock == "unknown")]
         if len(have) < max(2, AGREE * len(pages)):
             continue  # most pages don't show it
         cands: list[dict[str, Any]] = []
@@ -441,7 +410,8 @@ def samples(host: str, work: Path = WORK) -> list[Sample]:
     out = []
     for meta in sorted(d.glob("*.json")):
         data = json.loads(meta.read_text())
-        html = gzip.open(meta.with_suffix(".html.gz"), "rt").read()
+        with gzip.open(meta.with_suffix(".html.gz"), "rt") as f:
+            html = f.read()
         out.append(Sample(data["url"], html, Product.from_dict(data["product"])))
     return out
 
@@ -465,11 +435,11 @@ def propose(host: str, work: Path = WORK) -> Path | None:
 
 def render_report(recipe: Recipe, report: dict[str, Any], got: list[Sample]) -> str:
     lines = [f"# Recipe proposal: {recipe.host}", "", f"URL pattern: `{recipe.url_pattern or '(any)'}`",
-             f"Built from {len(got) - 1} pages, checked on 1 it wasn't built from.", ""]  # fmt: skip
+             f"Built from {len(got) - 1} pages, checked on 1 it wasn't built from.", ""]
     if report.get("result"):
         lines += [f"**{report['result']}**", ""]
     lines += ["| Field | Locator | " + " | ".join(f"page {i + 1}" for i in range(len(got))) + " |",
-              "|---|---|" + "---|" * len(got)]  # fmt: skip
+              "|---|---|" + "---|" * len(got)]
     pages = [Page(s.html, s.url) for s in got]
     for name, loc in recipe.fields.items():
         cells = []
@@ -477,7 +447,7 @@ def render_report(recipe: Recipe, report: dict[str, Any], got: list[Sample]) -> 
             if name == "currency":
                 v, want = loc.get("const"), s.want.currency
             else:
-                v, want = _read_field(page, name, loc), getattr(s.want, name)
+                v, want = page.value(name, loc), getattr(s.want, name)
             mark = "✓" if same(name, want, v) else f"✗ (expected {want!r})"
             cells.append(f"{str(v)[:40]} {mark}")
         agree = report.get("fields", {}).get(name, {}).get("agree", "")
@@ -565,7 +535,7 @@ def _list(work: Path) -> None:
     for kind in ("proposed", "stale", "rejected"):
         d = work / kind
         names = sorted(p.name.removesuffix(".yaml").removesuffix(".json") for p in d.glob("*")
-                       if not p.name.endswith(".md")) if d.exists() else []  # fmt: skip
+                       if not p.name.endswith(".md")) if d.exists() else []
         print(f"{kind.capitalize()}:", ", ".join(names) or "none")
     d = work / "samples"
     counts = {h.name: len(list(h.glob("*.json"))) for h in sorted(d.glob("*"))} if d.exists() else {}
@@ -597,14 +567,12 @@ async def _sample(url: str, extra: int, work: Path) -> None:
                     save_sample(f.final_url, f.html, product, kind, work)
                 print(f"  {'saved' if saved else 'skipped'} ({kind}): {f.final_url}")
                 if u == url:  # sibling product pages of the same template
-                    root = _tree(f.html)
+                    root = html_tree(f.html)
                     for a in root.xpath("//a[@href]") if root is not None else []:
-                        from urllib.parse import urljoin
-
                         href = urljoin(f.final_url, a.get("href")).split("#")[0]
                         p = urlsplit(href)
                         if (p.hostname == host and href not in done and href not in todo and not NO_FOLLOW.search(href)
-                                and PRODUCT_PATH.search(p.path) and p.path.strip("/").split("/")[0] == first):  # fmt: skip
+                                and PRODUCT_PATH.search(p.path) and p.path.strip("/").split("/")[0] == first):
                             todo.append(href)
     print(f"{len(list((work / 'samples' / host).glob('*.json')))} samples for {host}")
 

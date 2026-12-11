@@ -142,8 +142,9 @@ automate against it.
   never writes text, so it can't go off-schema. If it's unavailable, the
   rules decide.
 - **Ladder (`ladder.py`).** HTTP first. A browser only for kinds a browser
-  can fix. One Chrome is shared across requests, and sessions are saved per
-  host in `.sessions/` and replayed over HTTP afterwards.
+  can fix. One Chrome is shared across requests (a few sites' tabs at
+  once), and sessions are saved per host in `.sessions/` and replayed over
+  HTTP afterwards.
 - **Reader (`reader.py`).** One `Document` per URL. A page nothing got past
   becomes a short Document saying why ("got a sign-in page …"), not an
   exception, so the agent can move on.
@@ -638,13 +639,15 @@ off for ~10 s. Connection errors (DNS, connect, timeouts) retry twice with
 jittered exponential backoff; a host that doesn't resolve isn't sent to the
 browser.
 
-The browser step stays one tab at a time, and one mint per site: if five
+The browser step shares one Chrome: up to `browser_tabs` sites (3) load
+in their own tabs at once, and each site mints once at a time. If five
 Etsy URLs all hit a wall, the first mints a session and the other four
-wait, then replay it instead of each opening Chrome.
+wait, then replay it instead of each opening a tab. One Chrome took three
+tabs in 2.0 s that it took 2.3 s each to load one after another.
 
 ```python
 from chromint_llamaindex.config import Settings
-settings = Settings(max_concurrency=16, per_host=3, host_interval=0.3)
+settings = Settings(max_concurrency=16, per_host=3, host_interval=0.3, browser_tabs=4)
 async with ChromintWebReader(settings) as reader:
     docs = await reader.aload_data(urls)
 ```

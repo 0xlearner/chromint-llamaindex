@@ -13,7 +13,9 @@ from __future__ import annotations
 import re
 from urllib.parse import urljoin
 
-from lxml import etree, html
+from lxml import etree
+
+from .parsing import html_tree
 
 #: Never rendered (with their content).
 SKIP = {
@@ -21,14 +23,14 @@ SKIP = {
     "embed", "head", "title", "meta", "link", "button", "input", "select", "option",
     "textarea", "label", "nav", "footer", "dialog", "map", "audio", "video", "picture",
     "source", "img",
-}  # fmt: skip
+}
 #: Elements that start and end a line.
 BLOCK = {
     "address", "article", "aside", "blockquote", "body", "dd", "details", "div", "dl",
     "dt", "fieldset", "figcaption", "figure", "form", "header", "hr", "html", "li",
     "main", "ol", "p", "pre", "section", "summary", "table", "tbody", "thead", "tfoot",
     "tr", "ul", "h1", "h2", "h3", "h4", "h5", "h6",
-}  # fmt: skip
+}
 HEADINGS = {f"h{n}": "#" * n + " " for n in range(1, 7)}
 _SPACE = re.compile(r"\s+")
 #: A space put between two elements before punctuation (", 120 Hz").
@@ -71,9 +73,8 @@ def link_texts(markdown: str) -> list[str]:
 
 def render(page: str, url: str, links: bool = True) -> str:
     """`page` (HTML) as markdown (`links`) or plain text, one block per line."""
-    try:
-        root = html.document_fromstring(page)
-    except (etree.ParserError, ValueError):
+    root = html_tree(page)
+    if root is None:
         return ""
     lines: list[str] = []
     current: list[str] = []

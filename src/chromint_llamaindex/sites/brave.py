@@ -21,7 +21,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 from urllib.parse import parse_qs, quote_plus, urlsplit
 
-from chromint import ChromintError, RequestKind
+from chromint import ChromintError, RequestKind, Response
 from chromint.http import Client
 
 from .. import stock
@@ -160,7 +160,7 @@ class SearchPage:
                 ranks[store].positions.append(r.position)
                 continue
             ranks[store] = StoreRank(store, r.host, len(ranks) + 1, r.position, [r.position],
-                                     p.price, p.currency, p.stock, p.url or r.url)  # fmt: skip
+                                     p.price, p.currency, p.stock, p.url or r.url)
         return list(ranks.values())
 
 
@@ -269,7 +269,7 @@ class BraveSearch:
             r = await self._client.get(url, kind=RequestKind.fetch(), headers=headers)
         except ChromintError as exc:
             raise BraveBlocked(f"request failed: {exc}") from exc
-        _check(r.status, r.header("content-type") or "", r.text)
+        _check(r)
         result = parse_page(query, page_node(r.json()))
         await self._resolve([x for x in result.results if x.url is None and x.go][:resolve])
         return result
@@ -290,9 +290,11 @@ class BraveSearch:
         await asyncio.gather(*(one(x) for x in results))
 
 
-def _check(status: int, content_type: str, text: Any) -> None:
+def _check(r: Response) -> None:
+    """Raise BraveBlocked unless `r` is Brave's JSON."""
+    status, content_type = r.status, r.header("content-type") or ""
     if status == 429:
-        body = text()
+        body = r.text()
         if "hash_function_params" in body or '"set_token"' in body:
             raise BraveBlocked("rate limited; Brave offered its proof-of-work captcha (not solved)")
         if "Request refused" in body:
@@ -321,7 +323,7 @@ def to_markdown(page: SearchPage) -> str:
     if stores:
         lines += ["", "## Stores in the results (in Brave's order)", "",
                   "| Store rank | Result # | Store | Price | Offers | Stock | Rating | Product |",
-                  "|---|---|---|---|---|---|---|---|"]  # fmt: skip
+                  "|---|---|---|---|---|---|---|---|"]
         by_position = {r.position: r for r in page.results}
         for st in stores:
             p = by_position[st.position].product
@@ -332,7 +334,7 @@ def to_markdown(page: SearchPage) -> str:
                 else ""
             )
             rating = f"{p.rating}★ ({p.review_count:,})" if p.rating and p.review_count else (
-                f"{p.rating}★" if p.rating else "")  # fmt: skip
+                f"{p.rating}★" if p.rating else "")
             where = ", ".join(map(str, st.positions))
             lines.append(
                 f"| {st.store_rank} | {where} | {st.store} | {_money(st.price, st.currency)} | {offers} | "
@@ -341,7 +343,7 @@ def to_markdown(page: SearchPage) -> str:
         cheapest = min(stores, key=lambda x: x.price or float("inf"))
         lines += ["", f"Top store: {stores[0].store} (result #{stores[0].position}). "
                       f"Cheapest: {cheapest.store} at {_money(cheapest.price, cheapest.currency)} "
-                      f"(result #{cheapest.position})."]  # fmt: skip
+                      f"(result #{cheapest.position})."]
     lines += ["", "## Results", ""]
     for r in page.results:
         tag = f" [{r.subtype}]" if r.subtype and r.subtype != "generic" else ""

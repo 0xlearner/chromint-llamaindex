@@ -61,7 +61,7 @@ CURATED = [
     ("https://www.tiktok.com/@nasa", "curated"), ("https://www.youtube.com/@NASA", "curated"),
     ("https://example.com/", "curated"), ("https://httpbin.org/status/503", "curated"),
     ("https://httpbin.org/status/500", "curated"), ("https://httpbin.org/status/429", "curated"),
-]  # fmt: skip
+]
 
 
 async def main() -> None:

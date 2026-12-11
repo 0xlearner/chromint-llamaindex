@@ -8,15 +8,13 @@ from __future__ import annotations
 
 import re
 
-STATUSES = ("in_stock", "out_of_stock", "preorder", "backorder", "unknown")
-
 #: schema.org ItemAvailability -> status.
 _SCHEMA = {
     "instock": "in_stock", "limitedavailability": "in_stock", "onlineonly": "in_stock",
     "instoreonly": "in_stock", "outofstock": "out_of_stock", "soldout": "out_of_stock",
     "discontinued": "out_of_stock", "preorder": "preorder", "presale": "preorder",
     "backorder": "backorder",
-}  # fmt: skip
+}
 
 #: Wording on product pages, checked in order (first match wins).
 _TEXT = [
@@ -53,7 +51,7 @@ def from_text(text: str | None) -> tuple[str | None, int | None]:
 _CONDITION_SCHEMA = {
     "newcondition": "new", "usedcondition": "used",
     "refurbishedcondition": "refurbished", "damagedcondition": "damaged",
-}  # fmt: skip
+}
 _CONDITION_TEXT = [
     (r"open[- ]box", "open_box"),
     (r"renewed|refurbished|reconditioned", "refurbished"),

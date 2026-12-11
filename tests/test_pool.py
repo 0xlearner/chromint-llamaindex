@@ -1,10 +1,12 @@
 import asyncio
 import time
 
+import pytest
+
 from chromint_llamaindex.config import Settings
 from chromint_llamaindex.judge import Judge, Verdict
-from chromint_llamaindex.ladder import Attempt, Fetched, FetchLadder
-from chromint_llamaindex.pool import HostPool
+from chromint_llamaindex.ladder import Attempt, Fetched, FetchLadder, _pass_guest_gate
+from chromint_llamaindex.pool import HostPool, retrying
 
 
 class Gauge:
@@ -108,8 +110,6 @@ async def test_ladder_host_cap_and_single_flight_mint(tmp_path):
 
 
 async def test_retrying_transient_only():
-    from chromint_llamaindex.pool import retrying
-
     calls = []
 
     async def flaky():
@@ -123,10 +123,27 @@ async def test_retrying_transient_only():
     async def broken():
         raise ValueError("not a connection problem")
 
-    import pytest
-
     with pytest.raises(ValueError):
         await retrying(broken, base=0.001)
+
+
+async def test_browser_tabs_run_in_parallel_one_per_site(tmp_path):
+    settings = Settings(judge_mode="heuristic", codiv_api_key=None, sessions_dir=tmp_path)
+    settings.host_interval, settings.browser_tabs = 0.0, 2
+    ladder = FetchLadder(settings, Judge(settings))
+    tabs = Gauge()
+
+    async def fake_browser(url, host, attempts, until=None, wait=0.0):
+        await tabs.run(host, seconds=0.05)
+        v = Verdict(True, "content", None, "heuristic")
+        return Fetched(url, url, 200, PAGE, "text", "text/html", "browser", v, attempts)
+
+    ladder._via_browser = fake_browser
+    urls = [f"https://{h}.test/p/{i}" for h in "abc" for i in range(2)]
+    await asyncio.gather(*(ladder.render(u) for u in urls))
+    assert tabs.peak == 2  # browser_tabs, across sites
+    assert all(n == 1 for n in tabs.peak_host.values())  # one mint per site at a time
+    await ladder.judge.aclose()
 
 
 async def test_browser_reserve_kept_for_render(tmp_path):
@@ -152,8 +169,6 @@ async def test_browser_reserve_kept_for_render(tmp_path):
 
 
 async def test_guest_gate():
-    from chromint_llamaindex.ladder import _pass_guest_gate
-
     class Page:
         def __init__(self, text):
             self._text, self._url, self.clicked, self.went = text, "https://shop.test/?next=%2Fp%2F1", [], []

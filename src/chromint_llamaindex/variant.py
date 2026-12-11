@@ -22,17 +22,17 @@ COLORS = sorted({
     "orange", "navy", "teal", "nickel", "copper", "bronze", "champagne", "sandstone", "platinum",
     "titanium", "cream", "ivory", "smoke", "pale gray", "lunar blue", "midnight blue", "neon",
     "stainless steel", "charcoal", "lavender", "mint", "coral", "burgundy", "olive", "tan", "khaki",
-}, key=len, reverse=True)  # fmt: skip
+}, key=len, reverse=True)
 _COLOR_RE = re.compile(r"\b(" + "|".join(re.escape(c) for c in COLORS) + r")\b")
 
 _UNITS = {
     "gb": "gb", "tb": "tb", "mb": "mb", "qt": "qt", "quart": "qt", "quarts": "qt", "oz": "oz",
     "ounce": "oz", "ounces": "oz", "ml": "ml", "l": "l", "liter": "l", "litre": "l", "liters": "l",
     "litres": "l", "mah": "mah",
-}  # fmt: skip
+}
 _CAPACITY_RE = re.compile(r"\b(\d+(?:\.\d+)?)\s*-?\s*(gb|tb|mb|quarts?|qt|ounces?|oz|ml|liters?|litres?|l|mah)\b")
 _SIZE_RE = re.compile(r"\bsize\s*:?\s*(\d+(?:\.5)?|xxs|xs|s|m|l|xl|xxl|xxxl)\b|"
-                      r"\b(\d{2,3}(?:\.\d)?)\s*(?:-?\s*inch(?:es)?|in\b|\")")  # fmt: skip
+                      r"\b(\d{2,3}(?:\.\d)?)\s*(?:-?\s*inch(?:es)?|in\b|\")")
 _CLOTHING = re.compile(r"\b(xxs|xs|xxl|xxxl|xl)\b")
 
 
@@ -83,12 +83,12 @@ class Want:
 
     @classmethod
     def from_query(cls, query: str, *, color: str | None = None, size: str | None = None,
-                   capacity: str | None = None) -> Want:  # fmt: skip
+                   capacity: str | None = None) -> Want:
         """Variant words in the query (or given explicitly); `base` is the
         query without them, for matching the product itself."""
         w = cls(query.strip(), color=color_of(color) or (_lower(color) if color else None),
                 size=size_of(size) or (_lower(size) if size else None),
-                capacity=capacity_of(capacity) or (_lower(capacity) if capacity else None))  # fmt: skip
+                capacity=capacity_of(capacity) or (_lower(capacity) if capacity else None))
         base = _lower(query)
         found_color = color_of(base)
         found_cap = _CAPACITY_RE.search(base)
@@ -100,7 +100,7 @@ class Want:
         if w.size is None and found_size:
             w.size = size_of(found_size.group(0))
         for pattern in (rf"\b{re.escape(found_color)}\b" if found_color else None,
-                        found_cap and re.escape(found_cap.group(0)), found_size and re.escape(found_size.group(0))):  # fmt: skip
+                        found_cap and re.escape(found_cap.group(0)), found_size and re.escape(found_size.group(0))):
             if pattern:
                 base = re.sub(pattern, " ", base)
         w.base = " ".join(re.sub(r"\b(in|color|colour)\b\s*$", "", base).split()) or query.strip()

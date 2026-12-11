@@ -33,11 +33,11 @@ from urllib.parse import urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
 
 import httpx
-from lxml import html as lxml_html
 
 from . import llm_extract, recipes, same
 from .config import Settings
 from .ladder import FetchLadder, Fetched
+from .parsing import html_tree
 from .product import Product
 from .productpage import read_product
 from .recipes import Recipes
@@ -55,6 +55,8 @@ class Budget:
     render_reserve: int = 1
     max_bytes: int = 60 << 20
     seconds: float = 180.0
+    #: Stores read at once.
+    parallel_stores: int = 4
 
     @property
     def max_pages(self) -> int:
@@ -70,7 +72,7 @@ NOT_STORES = re.compile(
 )
 #: Links never followed.
 NO_FOLLOW = re.compile(r"login|signin|sign-in|sign_in|register|account|/cart|checkout|basket|wishlist|"
-                       r"/help|customer-service|javascript:|mailto:|tel:", re.I)  # fmt: skip
+                       r"/help|customer-service|javascript:|mailto:|tel:", re.I)
 #: Paths that look like a single product's page.
 PRODUCT_PATH = re.compile(r"/(dp|gp/product|ip|p|product|products|item|itm|shop/p|sku)/|\.p\?|/\d{6,}(\.html?)?$", re.I)
 
@@ -82,7 +84,7 @@ CURRENCY = {
     "us": "USD", "ca": "CAD", "gb": "GBP", "ie": "EUR", "de": "EUR", "fr": "EUR", "it": "EUR",
     "es": "EUR", "nl": "EUR", "in": "INR", "pk": "PKR", "au": "AUD", "nz": "NZD", "ae": "AED",
     "za": "ZAR", "jp": "JPY", "sg": "SGD", "mx": "MXN", "br": "BRL",
-}  # fmt: skip
+}
 
 
 def country_of_url(url: str) -> str | None:
@@ -139,7 +141,7 @@ def _words(text: str) -> set[str]:
     marketing filler don't count."""
     text = re.sub(r"\b(\d{1,2})(st|nd|rd|th)\b", r"\1", text.lower())
     return {w for w in re.findall(r"[a-z0-9]+", text)
-            if (len(w) > 2 or w.isdigit()) and w not in ("gen", "generation", "newest", "latest")}  # fmt: skip
+            if (len(w) > 2 or w.isdigit()) and w not in ("gen", "generation", "newest", "latest")}
 
 
 def _edition_words(name: str, query: str) -> set[str]:
@@ -169,7 +171,7 @@ class Identity:
         if p is not None:
             ident.brand, ident.gtin, ident.mpn = p.brand, p.gtin, p.mpn
             ident.models |= model_tokens(" ".join(x for x in (p.model or "", p.name or "") if x)) & (
-                ident.models or model_tokens(p.model or p.name or ""))  # fmt: skip
+                ident.models or model_tokens(p.model or p.name or ""))
         return ident
 
     def match(self, p: Product) -> tuple[str, str]:
@@ -251,7 +253,7 @@ class Result:
         cur = self.currency()
         good = [r for r in self.offers() if (r.product.condition in (None, "new"))
                 and r.product.stock != "out_of_stock" and (r.product.currency or "USD") == cur
-                and r.variant != "no"]  # fmt: skip
+                and r.variant != "no"]
         # The wanted variant, confirmed; else one whose page doesn't say (flagged).
         sure = [r for r in good if r.variant == "yes"]
         pool = sure or good
@@ -262,7 +264,7 @@ class Result:
         cheapest main offer (it may be used or from a marketplace seller)."""
         cur = self.currency()
         rows = [r for r in self.offers() if r.product.best_offer_price is not None
-                and (r.product.currency or "USD") == cur and r.variant != "no"]  # fmt: skip
+                and (r.product.currency or "USD") == cur and r.variant != "no"]
         low = min(rows, key=lambda r: r.product.best_offer_price, default=None)
         if low and (best is None or low.product.best_offer_price < best.product.price):
             return low
@@ -272,12 +274,12 @@ class Result:
         lines = [f"# {self.query}: prices across stores", ""]
         ident = self.identity
         known = [f"brand {ident.brand}" if ident.brand else "", f"GTIN {ident.gtin}" if ident.gtin else "",
-                 f"MPN {ident.mpn}" if ident.mpn else "", "model " + ", ".join(sorted(ident.models)) if ident.models else ""]  # fmt: skip
+                 f"MPN {ident.mpn}" if ident.mpn else "", "model " + ", ".join(sorted(ident.models)) if ident.models else ""]
         lines.append(f"Stores for: {self.country.upper()} ({CURRENCY.get(self.country, '?')}). "
                      "Matched on: " + (", ".join(k for k in known if k) or "the name only") + ". "
                      f"Variant wanted: {self.want.describe() if self.want else 'any'}.")
         lines += ["", "| Store | Brave # | Match | Variant | Price | Condition | Stock | Rating | Seller | Any seller | Read from | Page |",
-                  "|---|---|---|---|---|---|---|---|---|---|---|---|"]  # fmt: skip
+                  "|---|---|---|---|---|---|---|---|---|---|---|---|"]
         marks = {"yes": "", "no": " ✗", "unknown": " ?"}
         order = {"exact": 0, "likely": 1, "unsure": 2, "different": 3}
         for r in sorted((r for r in self.rows if r.product), key=lambda r: (order.get(r.match, 4), r.product.price if r.product and r.product.price else 1e12)):
@@ -286,7 +288,7 @@ class Result:
             price = f"{cur}{p.price:,.2f}" if p and p.price is not None else "not on page"
             stock_ = (p.stock or "") + (f" ({p.stock_left} left)" if p and p.stock_left else "") if p else ""
             rating = f"{p.rating}★ ({p.rating_count:,})" if p and p.rating and p.rating_count else (
-                f"{p.rating}★" if p and p.rating else "")  # fmt: skip
+                f"{p.rating}★" if p and p.rating else "")
             src = ", ".join(sorted(set(p.sources.get(k, "") for k in ("name", "price") if p.sources.get(k)))) if p else ""
             shown = " · ".join(x for x in (p.color, p.capacity, p.size) if x) if p else ""
             var = (shown or "-") + (marks[r.variant] if self.want and self.want.any() else "")
@@ -299,7 +301,7 @@ class Result:
             which = f" {self.want.describe()}" if self.want and self.want.any() else ""
             caveat = " (the page doesn't show its variant)" if best.variant == "unknown" else ""
             lines += ["", f"Cheapest new{which}, not out of stock, matched: **{best.store}** at "
-                          f"{best.product.price:,.2f} {best.product.currency or 'USD'}{caveat}."]  # fmt: skip
+                          f"{best.product.price:,.2f} {best.product.currency or 'USD'}{caveat}."]
         reviewed = [r for r in self.offers() if r.product.stars or r.product.review_snippets]
         if reviewed:
             lines += ["", "Ratings and reviews at each store:"]
@@ -316,36 +318,29 @@ class Result:
             what = ", ".join(x for x in (f"{p.offer_count} offers" if p.offer_count else "", p.best_offer_note) if x)
             lines.append(f"From any seller: **{r.store}** lists offers from {p.best_offer_price:,.2f} "
                          f"{p.currency or 'USD'}{f' ({what})' if what else ''}, below the cheapest main offer; "
-                         f"check the seller and condition there.")  # fmt: skip
+                         f"check the seller and condition there.")
         wrong = [f"- {r.store}: {r.variant_why}" for r in self.offers() if r.variant == "no"]
         if wrong:
             lines += ["", "Other variants (not compared):", *wrong]
         others = sorted({r.product.currency for r in self.offers() if (r.product.currency or "USD") != self.currency()})
         if others:
             lines.append(f"Prices in {', '.join(o or '?' for o in others)} aren't compared with "
-                         f"{self.currency()} (no conversion); searching from another country mixes stores.")  # fmt: skip
+                         f"{self.currency()} (no conversion); searching from another country mixes stores.")
         notes = [f"- {r.store}: {r.note}" for r in self.rows if r.note and r.product]
         if notes:
             lines += ["", "Notes:", *notes]
-        def why(r: StoreRow) -> str:
-            if r.note:
-                return r.note
-            if r.page_type == "product":
-                return "a product page with no name or price in its HTML (filled in by JavaScript?)"
-            return f"{'an' if r.page_type[:1] in 'aeiou' else 'a'} {r.page_type} page"
-
-        unread = [(r.store, why(r)) for r in self.rows if not r.product]
+        unread = [(r.store, _unread_reason(r)) for r in self.rows if not r.product]
         if unread or self.skipped:
             lines += ["", "Not compared:", *[f"- {s}: {why}" for s, why in (unread + self.skipped)[:15]]]
         u = self.used
         lines += ["", f"Used: {u.get('pages', 0)} pages, {u.get('browser', 0)} browser visits, "
                       f"{u.get('bytes', 0) / 1e6:.1f} MB, {u.get('seconds', 0):.0f} s, "
-                      f"{u.get('model_reads', 0)} model reads, {u.get('decider', 0)} match decisions."]  # fmt: skip
+                      f"{u.get('model_reads', 0)} model reads, {u.get('decider', 0)} match decisions."]
         if u.get("stopped"):
             lines.append(f"Stopped early: {u['stopped']}.")
         if self.proposals:
             lines.append("New recipe proposals to review: " + ", ".join(self.proposals)
-                         + " (python -m chromint_llamaindex.recipes review HOST).")  # fmt: skip
+                         + " (python -m chromint_llamaindex.recipes review HOST).")
         return "\n".join(lines)
 
     def metadata(self) -> dict[str, Any]:
@@ -353,10 +348,10 @@ class Result:
         m: dict[str, Any] = {
             "compare_query": self.query, "stores_compared": len(self.offers()),
             "stores_visited": len(self.rows), "pages_read": self.used.get("pages"),
-        }  # fmt: skip
+        }
         if best:
             m |= {"cheapest_store": best.store, "cheapest_price": best.product.price,
-                  "cheapest_currency": best.product.currency, "cheapest_url": best.url}  # fmt: skip
+                  "cheapest_currency": best.product.currency, "cheapest_url": best.url}
         return {k: v for k, v in m.items() if v is not None}
 
 
@@ -394,6 +389,9 @@ class Comparison:
         self.recipes = Recipes()
         self._robots: dict[str, RobotFileParser | None] = {}
         self._robots_locks: dict[str, asyncio.Lock] = {}
+        self.used: dict[str, Any] = {}
+        self._deadline = 0.0
+        self._want = Want("")
 
     async def __aenter__(self) -> Comparison:
         return self
@@ -404,7 +402,7 @@ class Comparison:
 
     # -- budget --
     def _start(self) -> None:
-        self.used: dict[str, Any] = {"pages": 0, "bytes": 0, "browser": 0, "model_reads": 0}
+        self.used = {"pages": 0, "bytes": 0, "browser": 0, "model_reads": 0}
         self._deadline = time.monotonic() + self.budget.seconds
         self.ladder.browser_budget = self.budget.max_browser
         self.ladder.browser_reserve = min(self.budget.render_reserve, self.budget.max_browser)
@@ -434,8 +432,7 @@ class Comparison:
             if host not in self._robots:
                 rp: RobotFileParser | None = None
                 try:
-                    client = await self.ladder._http_client()
-                    r = await client.get(f"https://{host}/robots.txt")
+                    r = await self.ladder.http_client().get(f"https://{host}/robots.txt")
                     if r.status == 200 and "html" not in (r.header("content-type") or ""):
                         rp = RobotFileParser()
                         rp.parse(r.text().splitlines())
@@ -467,7 +464,7 @@ class Comparison:
             candidates = await self._discover(query, result)
             seen_hosts = {r.host for r in result.rows}
             queue = [c for c in candidates if c.host not in seen_hosts]
-            gate = asyncio.Semaphore(4)
+            gate = asyncio.Semaphore(self.budget.parallel_stores)
 
             async def visit(row: StoreRow) -> None:
                 async with gate:
@@ -477,7 +474,7 @@ class Comparison:
                     try:
                         await self._visit(row, ident, llm)
                     except _Stop as stop:
-                        result.used_stop = str(stop)  # type: ignore[attr-defined]
+                        self.used["stopped"] = str(stop)
                         result.skipped.append((row.store, str(stop)))
                         return
                     result.rows.append(row)
@@ -485,8 +482,8 @@ class Comparison:
             remaining = max(1.0, self._deadline - time.monotonic())
             try:
                 await asyncio.wait_for(asyncio.gather(*(visit(r) for r in queue[: self.budget.max_stores * 2])), remaining)
-            except asyncio.TimeoutError:
-                result.used_stop = f"time budget ({self.budget.seconds:.0f} s) used up"  # type: ignore[attr-defined]
+            except TimeoutError:
+                self.used["stopped"] = f"time budget ({self.budget.seconds:.0f} s) used up"
             done = {r.host for r in result.rows} | {s for s, _ in result.skipped}
             result.skipped += [(c.store, "not visited") for c in queue if c.host not in done and c.store not in done]
         finally:
@@ -496,8 +493,6 @@ class Comparison:
                 await self._decider_http.aclose()
                 self._decider_http = None
         self.used["seconds"] = time.monotonic() - start
-        if getattr(result, "used_stop", None):
-            self.used["stopped"] = result.used_stop  # type: ignore[attr-defined]
         result.used = self.used
         if self.save_samples:
             result.proposals = recipes.propose_ready(approved=self.recipes)
@@ -573,7 +568,7 @@ class Comparison:
         what the product page lacked (star breakdown, review lines)."""
         p = row.product
         if (p is None or llm is None or amazon.is_product_url(url) or row.pages >= self.budget.pages_per_store
-                or (p.stars and p.review_snippets)):  # fmt: skip
+                or (p.stars and p.review_snippets)):
             return
         link = _review_link(page, url, tried)
         if link is None:
@@ -622,12 +617,12 @@ class Comparison:
                     row.note = f"couldn't read it ({row.page_type}; {f.trace()})"
                 return
             page_type, product, notes = await read_product(
-                f.final_url, f.html, recipes=self.recipes, llm=llm)  # fmt: skip
+                f.final_url, f.html, recipes=self.recipes, llm=llm)
             self.used["model_reads"] += notes["asked_model"]
             if notes.get("stale_recipe"):
                 row.note = f"recipe stale (missed {', '.join(notes['stale_recipe'])})"
             if (page_type == "product" and (product is None or product.price is None) and f.tier != "browser"
-                    and (self.ladder.browser_budget or 0) > 0):  # fmt: skip
+                    and (self.ladder.browser_budget or 0) > 0):
                 # The price may be filled in by JavaScript: render the page.
                 rendered = await self._render(f.final_url, llm)
                 if rendered is not None:
@@ -639,8 +634,8 @@ class Comparison:
             if page_type == "product" and product is not None and product.price is None and product.stock in (None, "unknown"):
                 row.note = "a product page with no price or stock on it"
                 product = None
-            want = CURRENCY[self.country]
-            if page_type == "product" and product is not None and product.currency not in (None, want):
+            currency = CURRENCY[self.country]
+            if page_type == "product" and product is not None and product.currency not in (None, currency):
                 row.note = f"priced in {product.currency}: a store for another country than {self.country.upper()}"
                 return
             if page_type == "product" and product is not None:
@@ -656,12 +651,11 @@ class Comparison:
                         await self._reviews(row, f.html, f.final_url, llm, tried)
                         return
             # A listing, or the wrong product/variant: try the best link on the page.
-            want = self._want if ident and self._want.any() else None
-            nxt = _best_link(f.html, f.final_url, ident, tried, want) if ident else None
+            variant = self._want if self._want.any() else None
+            nxt = _best_link(f.html, f.final_url, ident, tried, variant)
             if nxt is None:
-                if page_type not in ("product",):
-                    article = "an" if page_type[:1] in "aeiou" else "a"
-                    row.note = row.note or f"{article} {page_type} page with no link to the product"
+                if page_type != "product":
+                    row.note = row.note or f"{_a(page_type)} page with no link to the product"
                 return
             url = nxt
 
@@ -674,9 +668,8 @@ PRICE_TEXT = re.compile(r"(?:[$£€¥₹]|USD|EUR|GBP|Rs\.?|PKR)\s?\d[\d,]*(?:\
 def _review_link(page: str, base: str, tried: set[str]) -> str | None:
     """The store's own reviews page for this product: a same-site link that
     says reviews in its text or path; not an on-page anchor or a sign-in."""
-    try:
-        root = lxml_html.document_fromstring(page)
-    except Exception:
+    root = html_tree(page)
+    if root is None:
         return None
     host, here = urlsplit(base).hostname, base.split("#")[0]
     # This product's reviews, not the store's ("/review/customer/"): the link
@@ -715,10 +708,9 @@ def _any_seller(p: Product | None, cur: str) -> str:
 
 
 def _as_url(product: str) -> str | None:
+    """`product` as a URL to read first: an ASIN's Amazon page, or a URL."""
     s = product.strip()
-    if re.fullmatch(r"B0[A-Z0-9]{8}", s):
-        return f"https://www.amazon.com/dp/{s}"
-    return s if s.startswith(("http://", "https://")) else None
+    return amazon.asin_url(s) or (s if s.startswith(("http://", "https://")) else None)
 
 
 def _search_name(given: str, ref: Product | None) -> str:
@@ -734,8 +726,20 @@ def _search_name(given: str, ref: Product | None) -> str:
 
 
 def _store_name(host: str) -> str:
-    parts = host.removeprefix("www.").split(".")
-    return parts[0].capitalize() if parts else host
+    return host.removeprefix("www.").split(".")[0].capitalize()
+
+
+def _a(noun: str) -> str:
+    """'a listing', 'an article'."""
+    return f"{'an' if noun[:1] in 'aeiou' else 'a'} {noun}"
+
+
+def _unread_reason(row: StoreRow) -> str:
+    if row.note:
+        return row.note
+    if row.page_type == "product":
+        return "a product page with no name or price in its HTML (filled in by JavaScript?)"
+    return f"{_a(row.page_type)} page"
 
 
 def _best_link(
@@ -743,11 +747,8 @@ def _best_link(
 ) -> str | None:
     """The same-site link most likely to be the product's page (naming its
     model), and, when a variant is wanted, naming that variant too."""
-    if ident is None:
-        return None
-    try:
-        root = lxml_html.document_fromstring(page)
-    except Exception:
+    root = html_tree(page) if ident is not None else None
+    if root is None:
         return None
     host = urlsplit(base).hostname
     want_words = _words(ident.query)

@@ -41,14 +41,14 @@ def test_results_and_products(page):
 def test_store_ranking(page):
     stores = page.stores()
     assert [(s.store, s.store_rank, s.position) for s in stores] == [
-        ("Best Buy", 1, 1), ("Sony", 2, 2), ("Smartprix", 3, 8), ("Costco", 4, 15)]  # fmt: skip
+        ("Best Buy", 1, 1), ("Sony", 2, 2), ("Smartprix", 3, 8), ("Costco", 4, 15)]
     assert stores[1].positions == [2, 4, 11]
     assert page.to_dict()["stores"][0]["store"] == "Best Buy"
 
 
 def test_offer_stock():
     p = brave._product({"name": "X", "price": "10", "offers": [
-        {"price": "10", "priceCurrency": "USD", "availability": "https://schema.org/OutOfStock"}]})  # fmt: skip
+        {"price": "10", "priceCurrency": "USD", "availability": "https://schema.org/OutOfStock"}]})
     assert p.stock == "out_of_stock"
     assert brave._product({"name": "X", "price": "10", "offers": []}).stock is None
 
@@ -62,14 +62,25 @@ def test_markdown(page):
     assert "[article]" in md and len(md) < 12_000
 
 
+class FakeResponse:
+    def __init__(self, status, content_type, body):
+        self.status, self._type, self._body = status, content_type, body
+
+    def header(self, name):
+        return self._type
+
+    def text(self):
+        return self._body
+
+
 def test_blocked_responses():
     with pytest.raises(brave.BraveBlocked, match="proof-of-work"):
-        brave._check(429, "text/html", lambda: '{"hash_function_params": 1}')
+        brave._check(FakeResponse(429, "text/html", '{"hash_function_params": 1}'))
     with pytest.raises(brave.BraveBlocked, match="Request refused"):
-        brave._check(429, "text/html", lambda: "<h1>Request refused</h1>")
+        brave._check(FakeResponse(429, "text/html", "<h1>Request refused</h1>"))
     with pytest.raises(brave.BraveBlocked, match="expected JSON"):
-        brave._check(200, "text/html", lambda: "<html>captcha</html>")
-    brave._check(200, "application/json", lambda: "{}")
+        brave._check(FakeResponse(200, "text/html", "<html>captcha</html>"))
+    brave._check(FakeResponse(200, "application/json", "{}"))
 
 
 def test_search_urls():

@@ -6,18 +6,15 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from lxml import html as lxml_html
+from lxml.html import HtmlElement
 
 from . import stock
+from .parsing import html_tree
 from .product import FIELDS, Product
 
 
-def json_ld(page: str) -> list[dict[str, Any]]:
+def json_ld(root: HtmlElement | None) -> list[dict[str, Any]]:
     """Every JSON-LD object in the page, `@graph`s and lists flattened."""
-    try:
-        root = lxml_html.document_fromstring(page) if page.strip() else None
-    except Exception:
-        return []
     if root is None:
         return []
     out: list[dict[str, Any]] = []
@@ -85,12 +82,14 @@ def _offer_price(o: dict[str, Any]) -> float | None:
     return _number(price)
 
 
-def from_json_ld(page: str, url: str = "") -> Product | None:
-    nodes = [n for n in json_ld(page) if _types(n) & {"Product", "ProductGroup"}]
+def from_json_ld(root: HtmlElement | None, url: str = "") -> Product | None:
+    nodes = [n for n in json_ld(root) if _types(n) & {"Product", "ProductGroup"}]
     if not nodes:
         return None
-    # Prefer a node that has a price (a ProductGroup's may sit on its variants).
-    def priced(n: dict[str, Any]) -> dict[str, Any] | None:
+
+    def with_price(n: dict[str, Any]) -> dict[str, Any] | None:
+        """`n`, or the first of its variants with a price (a ProductGroup's
+        price may sit on its variants)."""
         o = _offer(n)
         if o and _offer_price(o) is not None:
             return n
@@ -99,18 +98,18 @@ def from_json_ld(page: str, url: str = "") -> Product | None:
                 return {**v, "name": v.get("name") or n.get("name"), "brand": v.get("brand") or n.get("brand")}
         return None
 
-    node = next((x for n in nodes if (x := priced(n))), nodes[0])
+    node = next((x for n in nodes if (x := with_price(n))), nodes[0])
     p = Product(url=url, name=_name(node.get("name")), brand=_name(node.get("brand")),
                 model=_name(node.get("model")), mpn=_name(node.get("mpn")), sku=_name(node.get("sku")),
-                color=_name(node.get("color")), size=_name(node.get("size")))  # fmt: skip
+                color=_name(node.get("color")), size=_name(node.get("size")))
     p.gtin = next((_name(node.get(k)) for k in ("gtin", "gtin13", "gtin12", "gtin14", "gtin8") if node.get(k)), None)
     offer = _offer(node)
     offers = node.get("offers") if isinstance(node.get("offers"), list) else [node.get("offers")]
-    priced = [x for o in offers if isinstance(o, dict) and (x := _offer_price(o)) is not None]
+    prices = [x for o in offers if isinstance(o, dict) and (x := _offer_price(o)) is not None]
     if isinstance(offer, dict) and offer.get("lowPrice") is not None and _int(offer.get("offerCount")):
         p.best_offer_price, p.offer_count = _number(offer.get("lowPrice")), _int(offer.get("offerCount"))
-    elif len(priced) > 1:
-        p.best_offer_price, p.offer_count = min(priced), len(priced)
+    elif len(prices) > 1:
+        p.best_offer_price, p.offer_count = min(prices), len(prices)
     if offer:
         p.price = _offer_price(offer)
         p.currency = _name(offer.get("priceCurrency"))
@@ -137,15 +136,7 @@ def from_json_ld(page: str, url: str = "") -> Product | None:
     return p
 
 
-def _tree(page: str) -> Any:
-    try:
-        return lxml_html.document_fromstring(page) if page.strip() else None
-    except Exception:
-        return None
-
-
-def from_microdata(page: str, url: str = "", root: Any = None) -> Product | None:
-    root = root if root is not None else _tree(page)
+def from_microdata(root: HtmlElement | None, url: str = "") -> Product | None:
     scope = root.xpath('//*[@itemscope][contains(@itemtype,"schema.org/Product")]') if root is not None else []
     if not scope:
         return None
@@ -175,13 +166,12 @@ def from_microdata(page: str, url: str = "", root: Any = None) -> Product | None
     p = Product(url=url, name=prop("name"), brand=prop("brand"), mpn=prop("mpn"), sku=prop("sku"),
                 gtin=prop("gtin13") or prop("gtin12") or prop("gtin"), price=_number(prop("price")),
                 currency=prop("priceCurrency"), stock=stock.from_schema(prop("availability")),
-                rating=_number(prop("ratingValue")), rating_count=_int(prop("reviewCount") or prop("ratingCount")))  # fmt: skip
+                rating=_number(prop("ratingValue")), rating_count=_int(prop("reviewCount") or prop("ratingCount")))
     p.sources = {f: "microdata" for f in FIELDS if getattr(p, f) is not None}
     return p
 
 
-def from_opengraph(page: str, url: str = "", root: Any = None) -> Product | None:
-    root = root if root is not None else _tree(page)
+def from_opengraph(root: HtmlElement | None, url: str = "") -> Product | None:
     if root is None:
         return None
     meta = {m.get("property"): m.get("content") for m in root.xpath("//meta[@property][@content]")}
@@ -191,7 +181,7 @@ def from_opengraph(page: str, url: str = "", root: Any = None) -> Product | None
     p = Product(url=url, name=meta.get("og:title"), brand=meta.get("product:brand"), price=_number(price),
                 currency=meta.get("product:price:currency") or meta.get("og:price:currency"),
                 stock=stock.from_schema(meta.get("product:availability")),
-                condition=stock.condition_from_schema(meta.get("product:condition")) or meta.get("product:condition"))  # fmt: skip
+                condition=stock.condition_from_schema(meta.get("product:condition")) or meta.get("product:condition"))
     p.sources = {f: "opengraph" for f in FIELDS if getattr(p, f) is not None}
     return p
 
@@ -199,8 +189,8 @@ def from_opengraph(page: str, url: str = "", root: Any = None) -> Product | None
 def structured(page: str, url: str = "") -> Product | None:
     """What the page declares about itself: JSON-LD, then microdata, then
     OpenGraph, each filling what the one before left empty."""
-    root = _tree(page)
-    found = [x for x in (from_json_ld(page, url), from_microdata(page, url, root), from_opengraph(page, url, root)) if x]
+    root = html_tree(page)
+    found = [x for x in (from_json_ld(root, url), from_microdata(root, url), from_opengraph(root, url)) if x]
     if not found:
         return None
     first = found[0]
@@ -212,9 +202,3 @@ def structured(page: str, url: str = "") -> Product | None:
         first.brand = None
         first.sources.pop("brand", None)
     return first
-
-
-def product_facts(page: str) -> dict[str, Any]:
-    """The page's declared Product as flat `product_*` metadata, if any."""
-    p = structured(page)
-    return p.metadata() if p else {}

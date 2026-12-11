@@ -49,7 +49,7 @@ async def main() -> None:
                 url[:60], f.tier or "BLOCKED", v.page_kind if v else "-",
                 f"{v.p_content:.2f}" if v and v.p_content is not None else "-",
                 v.source if v else "-", len(f.markdown), f"{time.monotonic() - start:.1f}s",
-            ))  # fmt: skip
+            ))
             print(f"{url}\n    {f.trace()}   [{v.reason if v else ''}]", flush=True)
     print()
     head = ("url", "tier", "page_kind", "p", "judge", "chars", "time")

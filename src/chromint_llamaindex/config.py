@@ -48,6 +48,8 @@ class Settings:
     #: Requests in flight at once, overall and per host.
     max_concurrency: int = 8
     per_host: int = 2
+    #: Browser tabs open at once in the shared Chrome (each a different site).
+    browser_tabs: int = 3
     #: Seconds between request starts on one host (jittered ×0.5–1.5).
     host_interval: float = 0.5
     #: Seconds a host waits after a 429/503 (jittered).

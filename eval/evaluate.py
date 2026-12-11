@@ -28,7 +28,7 @@ DATA = Path(__file__).parent / "data"
 #: What the ladder does with each kind.
 ACTION = {kind: "escalate" for kind in ESCALATE} | {
     "content": "accept", "login_wall": "stop", "not_found": "stop",
-}  # fmt: skip
+}
 #: Kinds that differ only in wording: a wall is a wall.
 MERGE = {"captcha_or_challenge": "wall", "access_denied": "wall"}
 
@@ -77,7 +77,7 @@ async def decider_answers(rows: list[dict], obs: dict[str, Observed]) -> dict[st
                     await asyncio.sleep(5 * (attempt + 1))
                     continue
                 entry = {"url": r["url"], "page_kind": v.page_kind, "ok": v.ok,
-                         "p_content": v.p_content, "seconds": time.monotonic() - start}  # fmt: skip
+                         "p_content": v.p_content, "seconds": time.monotonic() - start}
                 cache[r["url"]] = entry
                 with path.open("a") as f:
                     f.write(json.dumps(entry) + "\n")
@@ -117,7 +117,7 @@ async def main() -> None:
         model = decided[r["url"]]["page_kind"]
         auto = quick.page_kind if quick else model
         results.append({"r": r, "truth": truth, "rules": rules, "decider": model, "auto": auto,
-                        "unsure": quick is None})  # fmt: skip
+                        "unsure": quick is None})
 
     n = len(results)
     print(f"\n{n} labeled responses ({sum(labels[x['r']['url']].get('confidence') == 'human' for x in results)} human-checked)")
@@ -148,7 +148,7 @@ async def main() -> None:
     unsure = [x for x in results if x["unsure"]]
     secs = [decided[x["r"]["url"]]["seconds"] for x in results]
     print(f"\nauto asked the decider for {len(unsure)}/{n} ({100 * len(unsure) / n:.0f}%); "
-          f"decider latency median {sorted(secs)[len(secs) // 2]:.1f}s")  # fmt: skip
+          f"decider latency median {sorted(secs)[len(secs) // 2]:.1f}s")
     print("\n== where each judge's action goes wrong (truth -> judged) ==")
     for j in ("rules", "decider", "auto"):
         errs: dict[str, int] = {}
@@ -162,15 +162,15 @@ async def main() -> None:
         x for x in results
         if len({ACTION[x["truth"]], ACTION[x["rules"]], ACTION[x["decider"]]}) > 1
         or labels[x["r"]["url"]].get("confidence") == "low"
-    ]  # fmt: skip
+    ]
     with (DATA / "review.csv").open("w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["url", "status", "title", "text_start", "label", "label_confidence", "label_why",
-                    "rules", "decider", "correct_label"])  # fmt: skip
+                    "rules", "decider", "correct_label"])
         for x in review:
             r, lab = x["r"], labels[x["r"]["url"]]
             w.writerow([r["url"], r["status"], obs[r["url"]].title()[:80], " ".join(r["markdown"][:300].split()),
-                        lab["label"], lab.get("confidence"), lab.get("why"), x["rules"], x["decider"], ""])  # fmt: skip
+                        lab["label"], lab.get("confidence"), lab.get("why"), x["rules"], x["decider"], ""])
     print(f"\n{len(review)} responses to review in eval/data/review.csv")
 
 

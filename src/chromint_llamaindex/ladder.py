@@ -9,6 +9,8 @@ Each URL climbs at most once per rung:
                                                       (session saved for the host)
 
 Rungs that end in a page a browser can't fix (login wall, 404) stop there.
+Browser visits share one Chrome, `browser_tabs` tabs at a time, and one
+site mints at most once at a time.
 """
 
 from __future__ import annotations
@@ -18,12 +20,13 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Any
 from pathlib import Path
+from typing import Any
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 from chromint import ChromintError, MintedSession
 from chromint.http import Client
+from chromint.browser import Page
 from chromint.mint import Minter, Replay
 
 from .config import Settings
@@ -97,7 +100,7 @@ class FetchLadder:
         self._client: Client | None = None
         self._minter: Minter | None = None
         self._minter_lock = asyncio.Lock()
-        self._browser_lock = asyncio.Lock()  # one tab at a time in the one Chrome
+        self._tabs = asyncio.Semaphore(self.settings.browser_tabs)
         self._replays: dict[str, Replay] = {}
         self._replay_locks: dict[str, asyncio.Lock] = {}
         self._mint_locks: dict[str, asyncio.Lock] = {}
@@ -170,7 +173,7 @@ class FetchLadder:
                     attempts.append(Attempt("browser", 0.0, None, None, error="browser budget used up"))
                     return self._unreached(url, last, attempts)
                 self.browser_budget -= 1
-            async with self._browser_lock, self.pool.slot(host):
+            async with self._tabs, self.pool.slot(host):
                 browsed = await self._via_browser(url, host, attempts, until, wait)
         if browsed is not None:
             return browsed
@@ -192,7 +195,7 @@ class FetchLadder:
     async def _via_http(self, url: str, host: str, attempts: list[Attempt]) -> Fetched | None:
         start = time.monotonic()
         try:
-            client = await self._http_client()
+            client = self.http_client()
 
             async def get() -> Any:
                 async with self.pool.slot(host):
@@ -226,14 +229,9 @@ class FetchLadder:
             # scripts set the cookies that let the next visit through. A reload
             # of the same tab doesn't; a new tab in the same browser does.
             for visit in range(2):
-                if visit:
-                    await run.finish(host)  # closes the challenged tab
                 run = await minter.open(url)
                 page = run.page
-                try:
-                    await page.wait_for_network_idle(idle_ms=1_000, timeout_ms=15_000)
-                except ChromintError:
-                    pass  # a page that never goes quiet is still a page
+                await _settle(page)
                 await _pass_guest_gate(page, url)
                 if until is not None:
                     await _await_text(page, until, wait)
@@ -252,8 +250,9 @@ class FetchLadder:
                         fetched = await self._judged(
                             "browser", url, 200, final_url, html, "text/html", start, attempts
                         )
-                if fetched.ok or fetched.verdict.page_kind != "captcha_or_challenge":
+                if visit or fetched.ok or fetched.verdict.page_kind != "captcha_or_challenge":
                     break
+                await run.finish(host)  # close the challenged tab; try a new one
             session = await run.finish(host)
         except ChromintError as exc:
             attempts.append(Attempt("browser", time.monotonic() - start, error=_error(exc)))
@@ -294,13 +293,15 @@ class FetchLadder:
         if status in (429, 503):
             self.pool.backoff(host, self.settings.host_backoff)
 
-    async def _http_client(self) -> Client:
+    def http_client(self) -> Client:
+        """The shared HTTP client (also for requests outside the ladder,
+        such as robots.txt)."""
         if self._client is None:
             s = self.settings
             self._client = Client(
                 chrome=s.chrome, os=s.os, proxy=s.proxy, timeout=s.timeout,
                 public_only=True, max_body=s.max_body,
-            )  # fmt: skip
+            )
         return self._client
 
     async def _get_minter(self) -> Minter:
@@ -345,12 +346,21 @@ class FetchLadder:
         self._session_path(host).unlink(missing_ok=True)
 
 
+async def _settle(page: Page, timeout_ms: int = 15_000) -> None:
+    """Wait for the page's network to go quiet for a second; a page that
+    never does is still a page."""
+    try:
+        await page.wait_for_network_idle(idle_ms=1_000, timeout_ms=timeout_ms)
+    except ChromintError:
+        pass
+
+
 #: A store's "sign in or browse as a guest" choice: the guest option is
 #: what a visitor without an account clicks. Not a sign-in, not a captcha.
 GUEST = re.compile(r"\b(?:browse|continue|shop|proceed) as (?:a )?guest\b", re.I)
 
 
-async def _pass_guest_gate(page: Any, url: str) -> bool:
+async def _pass_guest_gate(page: Page, url: str) -> bool:
     """Click "Browse as a guest" if the page asks, then come back to `url`
     if the site left us on its landing page."""
     try:
@@ -358,22 +368,16 @@ async def _pass_guest_gate(page: Any, url: str) -> bool:
         if m is None:
             return False
         await page.click_by_text(m.group(0))
-        try:
-            await page.wait_for_network_idle(idle_ms=1_000, timeout_ms=10_000)
-        except ChromintError:
-            pass
+        await _settle(page, timeout_ms=10_000)
         if urlsplit(await page.url()).path != urlsplit(url).path:
             await page.goto(url)
-            try:
-                await page.wait_for_network_idle(idle_ms=1_000, timeout_ms=15_000)
-            except ChromintError:
-                pass
+            await _settle(page)
         return True
     except ChromintError:
         return False
 
 
-async def _await_text(page: Any, pattern: re.Pattern[str], timeout: float) -> bool:
+async def _await_text(page: Page, pattern: re.Pattern[str], timeout: float) -> bool:
     """Scroll through the page once (deferred parts load when seen), then
     wait up to `timeout` seconds for its visible text to match `pattern`."""
     deadline = time.monotonic() + timeout
@@ -392,7 +396,7 @@ async def _await_text(page: Any, pattern: re.Pattern[str], timeout: float) -> bo
         await asyncio.sleep(1.0)
 
 
-async def _await_change(page, html: str, timeout: float = 15.0) -> tuple[str, str] | None:
+async def _await_change(page: Page, html: str, timeout: float = 15.0) -> tuple[str, str] | None:
     """The page's (html, url) once it's no longer `html` and has settled, or
     None if it didn't change within `timeout` seconds."""
     deadline = time.monotonic() + timeout
@@ -403,10 +407,7 @@ async def _await_change(page, html: str, timeout: float = 15.0) -> tuple[str, st
         except ChromintError:
             continue  # mid-navigation
         if current != html:
-            try:
-                await page.wait_for_network_idle(idle_ms=1_000, timeout_ms=8_000)
-            except ChromintError:
-                pass
+            await _settle(page, timeout_ms=8_000)
             try:
                 return await page.content(), await page.url()
             except ChromintError:

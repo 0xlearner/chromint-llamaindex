@@ -16,7 +16,7 @@ FIELDS = (
     "color", "size", "capacity",
     "price", "currency", "list_price", "condition", "stock", "stock_left",
     "seller", "shipping", "best_offer_price", "offer_count", "best_offer_note", "rating", "rating_count",
-)  # fmt: skip
+)
 
 
 @dataclass
@@ -89,7 +89,6 @@ class Product:
     def metadata(self) -> dict[str, Any]:
         """Flat `product_*` facts for Document metadata."""
         m = {f"product_{n}": getattr(self, n) for n in FIELDS}
-        m["product_rating_count"] = self.rating_count
         for star, pct in self.stars.items():
             m[f"stars_{star}_pct"] = pct
         return {k: v for k, v in m.items() if v is not None}
@@ -114,7 +113,7 @@ class Product:
                 if self.offer_count else "") or None),
             ("Rating", self.rating is not None and f"{self.rating} out of 5"
              + (f" from {self.rating_count:,} ratings" if self.rating_count else "") or None),
-        ]  # fmt: skip
+        ]
         lines += [f"- {k}: {v}" for k, v in rows if v]
         if self.stars:
             lines.append("- Stars: " + " · ".join(f"{s}★ {p}%" for s, p in self.stars.items()))

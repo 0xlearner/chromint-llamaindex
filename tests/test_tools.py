@@ -16,7 +16,7 @@ class FakeReader:
     async def aload_data(self, url):
         self.urls.append(url)
         return [Document(id_=url, text="x" * 20_000,
-                         metadata={"url": url, "fetched_via": "http", "seconds": 1.0})]  # fmt: skip
+                         metadata={"url": url, "fetched_via": "http", "seconds": 1.0})]
 
 
 async def test_tools_route_and_cap():

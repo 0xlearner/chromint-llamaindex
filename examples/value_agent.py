@@ -44,7 +44,7 @@ async def main() -> None:
     for doc in log.docs:
         m = doc.metadata
         print(f"{m['fetched_via']:8} {m.get('page_kind', ''):22} {m.get('seconds', '?'):>5}s  "
-              f"{m.get('trace', '')}\n         {m['url'][:90]}")  # fmt: skip
+              f"{m.get('trace', '')}\n         {m['url'][:90]}")
         if m["fetched_via"] == "compare":  # what happened inside the comparison
             for line in doc.text.splitlines():
                 if line.startswith(("Used:", "Stopped", "- ", "Cheapest", "New recipe")):

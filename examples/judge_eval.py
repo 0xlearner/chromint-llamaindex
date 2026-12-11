@@ -62,7 +62,7 @@ async def main() -> None:
             url.split("//", 1)[1][:48] + ("" if os == "linux" else f" ({os})"), r.status, want,
             f"{rules.page_kind}{'' if quick else '*'}", model.page_kind, f"{model.p_content:.2f}",
             f"{took:.1f}s",
-        ))  # fmt: skip
+        ))
         print(*rows[-1], sep="  ", flush=True)
     await judge.aclose()
     head = ("page", "status", "label", "rules", "decider", "P(content)", "decider time")
@@ -71,7 +71,7 @@ async def main() -> None:
     for r in [head, *rows]:
         print("  ".join(str(c).ljust(w) for c, w in zip(r, widths)))
     n = len(CASES)
-    print(f"\n* = rules weren't sure (they'd ask the decider); shown is their no-decider fallback")
+    print("\n* = rules weren't sure (they'd ask the decider); shown is their no-decider fallback")
     print(f"page kind right:    rules {score['rules']}/{n}   decider {score['decider']}/{n}")
     print(f"content-or-not right: rules {score['rules_ok']}/{n}   decider {score['decider_ok']}/{n}")
 

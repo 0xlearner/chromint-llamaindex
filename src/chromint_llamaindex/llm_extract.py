@@ -15,9 +15,9 @@ import re
 from typing import Any
 
 import httpx
-from lxml import html as lxml_html
 
 from . import stock
+from .parsing import count, html_tree, number
 from .product import FIELDS, Product
 
 MODEL = os.environ.get("EXTRACT_MODEL", "deepseek-flash")
@@ -53,10 +53,7 @@ article, give only page_type and leave the rest null.
 
 
 def visible_text(page: str) -> str:
-    try:
-        root = lxml_html.document_fromstring(page) if page.strip() else None
-    except Exception:
-        return ""
+    root = html_tree(page)
     if root is None:
         return ""
     for junk in root.xpath("//script|//style|//noscript|//svg|//template|//head"):
@@ -75,18 +72,6 @@ def _norm(text: str) -> str:
     """Lowercase words and numbers; a period survives only inside a number."""
     text = re.sub(r"(?<!\d)\.|\.(?!\d)", " ", text.lower())
     return re.sub(r"[^a-z0-9.]+", " ", text).strip()
-
-
-def _number(text: Any) -> float | None:
-    m = re.search(r"\d[\d,]*(?:\.\d+)?", str(text or ""))
-    return float(m.group(0).replace(",", "")) if m else None
-
-
-def _count(text: Any) -> float | None:
-    """'12.3K' -> 12300, '1,234 ratings' -> 1234."""
-    if m := re.search(r"(\d+(?:\.\d+)?)\s?[kK]\b", str(text or "")):
-        return round(float(m.group(1)) * 1000)
-    return _number(text)
 
 
 def _number_on_page(value: float, page: str) -> bool:
@@ -127,24 +112,24 @@ def ground(raw: dict[str, Any], page: str, url: str) -> tuple[str, Product]:
     p.color, p.size, p.capacity = text("color"), text("size"), text("capacity")
     if (other := text("other_offers")) is not None:
         nums = re.findall(r"\d[\d,]*(?:\.\d+)?", other)
-        count = re.search(r"\((\d+)\)|(\d+)\s+(?:more |other )?(?:sellers|offers|options)", other, re.I)
+        offers = re.search(r"\((\d+)\)|(\d+)\s+(?:more |other )?(?:sellers|offers|options)", other, re.I)
         price = re.search(r"\$\s?([\d,]+(?:\.\d+)?)|(?:from|starting at)\s+[^\d]{0,4}([\d,]+(?:\.\d+)?)", other, re.I)
         if price:
             p.best_offer_price = float((price.group(1) or price.group(2)).replace(",", ""))
-        if count:
-            p.offer_count = int(count.group(1) or count.group(2))
+        if offers:
+            p.offer_count = int(offers.group(1) or offers.group(2))
         if nums and re.search(r"used|pre-owned|refurb", other, re.I):
             p.best_offer_note = "incl. used"
     p.model, p.gtin, p.mpn, p.sku = (text(k, True) for k in ("model", "gtin", "mpn", "sku"))
     for name in ("price", "list_price", "rating"):
-        n = _number(raw.get(name))
+        n = number(raw.get(name))
         if n is not None and _number_on_page(n, page):
             setattr(p, name, n)
     if p.rating is not None and not 0 <= p.rating <= 5:
         p.rating = None
-    count = _count(raw.get("rating_count"))
-    if count is not None and _number_on_page(count, page):
-        p.rating_count = int(count)
+    ratings = count(raw.get("rating_count"))
+    if ratings is not None and _number_on_page(ratings, page):
+        p.rating_count = ratings
     if isinstance(raw.get("currency"), str) and re.fullmatch(r"[A-Z]{3}", raw["currency"].strip()):
         p.currency = raw["currency"].strip()
     # Verbatim only: "In stock" must not pass on a page that says "Out of stock".
@@ -155,7 +140,7 @@ def ground(raw: dict[str, Any], page: str, url: str) -> tuple[str, Product]:
     stars = raw.get("stars") if isinstance(raw.get("stars"), dict) else {}
     shown = {}
     for k, v in stars.items():
-        n = _number(v)
+        n = number(v)
         if str(k).strip()[:1] in "12345" and n is not None and _number_on_page(n, page):
             shown[int(str(k).strip()[0])] = n
     if len(shown) >= 3:  # a breakdown, not a stray number
@@ -166,7 +151,7 @@ def ground(raw: dict[str, Any], page: str, url: str) -> tuple[str, Product]:
     p.specs = {
         str(k): str(v) for k, v in (raw.get("specs") or {}).items()
         if isinstance(v, (str, int, float)) and _words_on_page(str(v), norm, 0.8)
-    }  # fmt: skip
+    }
     p.review_snippets = [
         q for q in raw.get("review_snippets") or [] if isinstance(q, str) and _words_on_page(q, norm, 0.9)
     ][:3]

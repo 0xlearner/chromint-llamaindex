@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
+from typing import Any
 
 import httpx
-from lxml import html as lxml_html
 
 from .config import Settings
+from .parsing import html_tree
 
 log = logging.getLogger(__name__)
 
@@ -69,9 +70,6 @@ class Verdict:
     def escalate(self) -> bool:
         return not self.ok and self.page_kind in ESCALATE
 
-    def to_dict(self) -> dict:
-        return asdict(self)
-
 
 @dataclass
 class Observed:
@@ -90,10 +88,7 @@ class Observed:
 
     def counts(self) -> tuple[int, int]:
         """(scripts, forms) in the page."""
-        try:
-            root = lxml_html.document_fromstring(self.html) if self.html.strip() else None
-        except Exception:
-            root = None
+        root = html_tree(self.html)
         if root is None:
             return 0, 0
         return len(root.findall(".//script")), len(root.findall(".//form"))
@@ -147,6 +142,19 @@ def state(o: Observed, max_text: int = 3_000) -> str:
     )
 
 
+async def ask_decider(
+    http: httpx.AsyncClient, settings: Settings, state: str, questions: dict[str, Any]
+) -> dict[str, Any]:
+    """The System One decider's answers to `questions` about `state`."""
+    r = await http.post(
+        settings.codiv_url,
+        headers={"Authorization": f"Bearer {settings.codiv_api_key}"},
+        json={"model": settings.decider_model, "state": state, "questions": questions},
+    )
+    r.raise_for_status()
+    return r.json()["answers"]
+
+
 class Judge:
     def __init__(self, settings: Settings, http: httpx.AsyncClient | None = None) -> None:
         self.settings = settings
@@ -169,13 +177,7 @@ class Judge:
             return heuristic(o) or fallback(o)
 
     async def decide(self, o: Observed) -> Verdict:
-        r = await self._http.post(
-            self.settings.codiv_url,
-            headers={"Authorization": f"Bearer {self.settings.codiv_api_key}"},
-            json={"model": self.settings.decider_model, "state": state(o), "questions": QUESTIONS},
-        )
-        r.raise_for_status()
-        answers = r.json()["answers"]
+        answers = await ask_decider(self._http, self.settings, state(o), QUESTIONS)
         p = float(answers["is_content"]["noul"])
         kind_answer = answers["page_kind"]
         ok = p >= self.settings.threshold
