@@ -146,6 +146,50 @@ async def test_browser_tabs_run_in_parallel_one_per_site(tmp_path):
     await ladder.judge.aclose()
 
 
+
+class FakeContext:
+    def __init__(self, host):
+        self.host, self.opened, self.closed = host, 0, False
+
+    async def open(self, url):
+        assert not self.closed
+        self.opened += 1
+        return url
+
+    async def close(self):
+        self.closed = True
+
+
+class FakeMinter:
+    def __init__(self):
+        self.contexts = []
+
+    async def new_context(self):
+        self.contexts.append(FakeContext(len(self.contexts)))
+        return self.contexts[-1]
+
+
+async def test_a_context_per_site_fresh_after_a_dropped_session(tmp_path):
+    settings = Settings(judge_mode="heuristic", codiv_api_key=None, sessions_dir=tmp_path)
+    ladder = FetchLadder(settings, Judge(settings))
+    ladder._minter = FakeMinter()
+
+    async def visit(host):
+        async with ladder._mint_locks.setdefault(host, asyncio.Lock()):
+            return await (await ladder._context(host)).open(f"https://{host}/")
+
+    for host in ["a.test", "b.test", "a.test"]:
+        await visit(host)
+    first_a, b = ladder._minter.contexts
+    assert first_a.opened == 2 and b.opened == 1  # a site keeps its context
+
+    ladder._drop_session("a.test")  # flagged: its cookies go too
+    assert not first_a.closed  # not while a tab of it may be open
+    await visit("a.test")
+    assert first_a.closed and len(ladder._minter.contexts) == 3
+    assert not b.closed and ladder._minter.contexts[2].opened == 1
+    await ladder.judge.aclose()
+
 async def test_browser_reserve_kept_for_render(tmp_path):
     settings = Settings(judge_mode="heuristic", codiv_api_key=None, sessions_dir=tmp_path)
     settings.host_interval = 0.0

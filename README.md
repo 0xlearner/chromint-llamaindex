@@ -645,6 +645,12 @@ Etsy URLs all hit a wall, the first mints a session and the other four
 wait, then replay it instead of each opening a tab. One Chrome took three
 tabs in 2.0 s that it took 2.3 s each to load one after another.
 
+Each site gets its own browser context in that Chrome. The site's cookies
+last from one tab to the next, session cookies included (the challenge
+retry opens a new tab and needs them). When a saved session is dropped as
+flagged, its context goes too: the next mint starts without the cookies
+that got flagged, where a shared cookie jar would hand them back.
+
 ```python
 from chromint_llamaindex.config import Settings
 settings = Settings(max_concurrency=16, per_host=3, host_interval=0.3, browser_tabs=4)

@@ -10,7 +10,11 @@ Each URL climbs at most once per rung:
 
 Rungs that end in a page a browser can't fix (login wall, 404) stop there.
 Browser visits share one Chrome, `browser_tabs` tabs at a time, and one
-site mints at most once at a time.
+site mints at most once at a time. Each site mints in its own browser
+context, which keeps all of the site's cookies from one tab to the next
+(the browser's own context loses session cookies once a site's tab
+closes), and a session dropped as flagged takes its cookies out of the
+browser too, so the next mint doesn't bring them back.
 """
 
 from __future__ import annotations
@@ -27,7 +31,7 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 from chromint import ChromintError, MintedSession
 from chromint.http import Client
 from chromint.browser import Page
-from chromint.mint import Minter, Replay
+from chromint.mint import MintContext, Minter, Replay
 
 from .config import Settings
 from .content import to_markdown
@@ -100,6 +104,11 @@ class FetchLadder:
         self._client: Client | None = None
         self._minter: Minter | None = None
         self._minter_lock = asyncio.Lock()
+        #: One browser context per host, and contexts whose session was
+        #: dropped, closed at the host's next visit (under its mint lock,
+        #: so never under a tab still open).
+        self._contexts: dict[str, MintContext] = {}
+        self._retired: dict[str, list[MintContext]] = {}
         self._tabs = asyncio.Semaphore(self.settings.browser_tabs)
         self._replays: dict[str, Replay] = {}
         self._replay_locks: dict[str, asyncio.Lock] = {}
@@ -122,6 +131,8 @@ class FetchLadder:
     async def aclose(self) -> None:
         self._replays.clear()  # chromint clients close when collected
         self._client = None
+        self._contexts.clear()  # closing the minter closes its contexts
+        self._retired.clear()
         if self._minter is not None:
             await self._minter.close()
         await self.judge.aclose()
@@ -224,12 +235,12 @@ class FetchLadder:
                            until: re.Pattern[str] | None = None, wait: float = 0.0) -> Fetched | None:
         start = time.monotonic()
         try:
-            minter = await self._get_minter()
+            context = await self._context(host)
             # A first visit from a fresh IP often lands on a challenge whose
             # scripts set the cookies that let the next visit through. A reload
-            # of the same tab doesn't; a new tab in the same browser does.
+            # of the same tab doesn't; a new tab in the same context does.
             for visit in range(2):
-                run = await minter.open(url)
+                run = await context.open(url)
                 page = run.page
                 await _settle(page)
                 await _pass_guest_gate(page, url)
@@ -312,6 +323,15 @@ class FetchLadder:
                 )
             return self._minter
 
+    async def _context(self, host: str) -> MintContext:
+        """The host's browser context (the caller holds its mint lock)."""
+        for retired in self._retired.pop(host, []):
+            await retired.close()
+        if host not in self._contexts:
+            minter = await self._get_minter()
+            self._contexts[host] = await minter.new_context()  # the browser's proxy
+        return self._contexts[host]
+
     def _replay(self, host: str) -> Replay:
         if host not in self._replays:
             session = MintedSession.load(self._session_path(host))
@@ -344,6 +364,10 @@ class FetchLadder:
     def _drop_session(self, host: str) -> None:
         self._replays.pop(host, None)
         self._session_path(host).unlink(missing_ok=True)
+        # The browser still holds the cookies the session was made of: the
+        # next mint starts from a fresh context.
+        if (context := self._contexts.pop(host, None)) is not None:
+            self._retired.setdefault(host, []).append(context)
 
 
 async def _settle(page: Page, timeout_ms: int = 15_000) -> None:
