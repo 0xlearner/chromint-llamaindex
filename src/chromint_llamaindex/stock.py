@@ -54,7 +54,7 @@ _CONDITION_SCHEMA = {
 }
 _CONDITION_TEXT = [
     (r"open[- ]box", "open_box"),
-    (r"renewed|refurbished|reconditioned", "refurbished"),
+    (r"renewed|refurbished|reconditioned|restored", "refurbished"),
     (r"\bused\b|pre-?owned|second[- ]hand", "used"),
     (r"\bdamaged\b", "damaged"),
     (r"\bnew\b|brand[- ]new|sealed", "new"),

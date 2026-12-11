@@ -105,6 +105,8 @@ def test_propose_approve_reject(tmp_path, monkeypatch):
     assert approved.for_url("https://shop.test/p/1") is not None
     assert approved.for_url("https://shop.test/blog/1") is None  # outside its URL pattern
     assert len(list((tmp_path / "fixtures" / "shop.test").glob("*.html.gz"))) == 4
+    fixture = json.loads(next((tmp_path / "fixtures" / "shop.test").glob("*.json")).read_text())
+    assert set(fixture["expect"]) == set(approved.by_host["shop.test"].fields)  # what the reviewer approved
     assert not (work / "proposed" / "shop.test.yaml").exists()
     # An approved recipe used by the offline steps.
     p, used = read_offline("https://shop.test/p/7", page(7, 12.0, "Fizz Fan"), approved)
@@ -114,6 +116,66 @@ def test_propose_approve_reject(tmp_path, monkeypatch):
     recipes.reject("other.test", work)
     assert (work / "rejected" / "other.test").exists()
 
+
+
+def test_read_stock_and_condition_codes():
+    for raw, want in [("IN_STOCK", "in_stock"), ("OUT_OF_STOCK", "out_of_stock"), ("InStock", "in_stock"),
+                      ("https://schema.org/PreOrder", "preorder"), ("Only 3 left in stock", "in_stock"),
+                      ("Currently unavailable", "out_of_stock")]:
+        assert recipes.read("stock", raw) == want, raw
+    assert recipes.read("condition", "Restored") == "refurbished"
+    assert recipes.read("condition", "New") == "new"
+
+
+SPECS = [{"Color": "Black", "Weight": "0.74 lb", "Buttons": "7"}, {"Color": "White", "Weight": "1.6 lb", "Buttons": "3"},
+         {"Color": "Blue", "Weight": "2 lb", "Buttons": "5"}, {"Color": "Red", "Weight": "3 lb", "Buttons": "2"},
+         {"Color": "Gray", "Weight": "4 lb", "Buttons": "9"}]
+
+
+def spec_page(i: int, price: float, name: str, available: bool, table: bool = False) -> str:
+    specs = [{"name": k, "value": v} for k, v in SPECS[i].items()]
+    data = {"props": {"product": {"title": name, "price": price, "availability": "IN_STOCK" if available else
+                                  "OUT_OF_STOCK", "condition": "New"}, "specs": [] if table else specs}}
+    rows = "".join(f"<tr><th>{k}</th><td>{v}</td></tr>" for k, v in SPECS[i].items())
+    return (f'<html><body><script id="__NEXT_DATA__" type="application/json">{json.dumps(data)}</script>'
+            f'<h1 id="title">{name}</h1><span data-testid="price">${price:.2f}</span>'
+            + (f'<table id="specs"><tbody>{rows}</tbody></table>' if table else "") + "</body></html>")
+
+
+def spec_samples(table: bool = False) -> list[recipes.Sample]:
+    out = []
+    for i, n in enumerate(NAMES + ["Echo Fan F1"]):
+        # A model lists a few specs, worded its own way, on some pages only.
+        known = {"Colour": SPECS[i]["Color"], "Weight": SPECS[i]["Weight"], "Grip": "Ergonomic"} if i % 2 == 0 else {}
+        want = Product(url="", name=n, price=10.0 + i, currency="USD", stock="in_stock" if i != 1 else "out_of_stock",
+                       condition="new", specs=known)
+        out.append(recipes.Sample(f"https://shop.test/p/{i}", spec_page(i, 10.0 + i, n, i != 1, table), want))
+    return out
+
+
+def test_build_learns_codes_and_specs_from_embedded_data():
+    got = spec_samples()
+    recipe, report = recipes.build("shop.test", got[:4], got[4:])
+    assert recipe.fields["stock"]["path"] == "props.product.availability"
+    assert recipe.fields["condition"]["path"] == "props.product.condition"
+    assert recipe.fields["specs"] == {"json": '//script[@id="__NEXT_DATA__"]', "path": "props.specs",
+                                      "pairs": ["name", "value"]}
+    read = recipe.apply(got[1].html, got[1].url)  # a page whose specs weren't known
+    assert read.specs == SPECS[1] and read.stock == "out_of_stock" and read.sources["specs"] == "recipe"
+
+
+def test_build_learns_specs_from_a_table():
+    got = spec_samples(table=True)
+    recipe, _ = recipes.build("shop.test", got[:4], got[4:])
+    assert recipe.fields["specs"] == {"rows": '//*[@id="specs"]//tbody/*', "pairs": "cells"}
+    assert recipe.apply(got[3].html, got[3].url).specs == SPECS[3]
+
+
+def test_misplaced_values_teach_nothing():
+    assert not recipes._known("shipping", Product(url="", shipping="Out of stock"))
+    assert recipes._known("shipping", Product(url="", shipping="Free shipping (3-5 business days)"))
+    assert not recipes._known("specs", Product(url="", specs={"Color": "Black"}))  # one spec proves no list
+    assert not recipes._known("stock", Product(url="", stock="unknown"))
 
 # ---- matching ----
 

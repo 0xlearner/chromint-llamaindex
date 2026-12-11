@@ -510,12 +510,22 @@ JSON such as Walmart's `__NEXT_DATA__`. It's data, not code.
   it also reads a page the recipe wasn't built from. The extractor's own
   values are sometimes wrong (a model reading "44.5K ratings" as 44).
   Voting outvotes them, and the report shows every disagreement.
+- **Fields.** Name, brand, model, codes (GTIN, MPN, SKU), price, list
+  price, stock, condition, seller, shipping, rating, review count and the
+  spec list. Stock and condition are read from wording or from codes in
+  the embedded data (`IN_STOCK`, `InStock`, "Restored"). Shipping is
+  learned only from values that read like shipping (a model sometimes
+  puts "Out of stock" there). Specs are a list of name/value pairs: a JSON
+  list of objects or a two-cell table. A model lists a few specs, often
+  reworded, on some pages, so a spec list is kept when it holds half the
+  known values (or two of them) on the pages that have any, and shows up
+  on most pages.
 - **Review** (`python -m chromint_llamaindex.recipes review HOST`). It shows
   each field's locator and value on every sample (✓ or ✗), where the value
   sits on the page, and what wasn't learned and why.
   - **Approve** moves the recipe to `sites/recipes/` and its pages to
-    `tests/fixtures/recipes/`, where `tests/test_recipes.py` checks them.
-    You commit it.
+    `tests/fixtures/recipes/`, with what the recipe reads on each as you
+    approved it; `tests/test_recipes.py` checks them. You commit it.
   - **Reject** keeps the site from being proposed again.
   - **Proposals never run.**
 - **Staleness.** If an approved recipe stops finding the price or name on
@@ -722,7 +732,16 @@ completes it.
   landing page (Costco Same-Day) is passed as a guest. Target ($99.99) and
   Costco Same-Day ($56.72) read live from a residential IP; Target's price
   service doesn't answer over the proxy.
-- [ ] **Recipes learn more fields**: stock, condition, shipping, specs.
+- [x] **Recipes learn more fields**: stock, condition, shipping, specs.
+  Rebuilt from Walmart's 6 samples, a proposal (not yet reviewed) reads
+  stock from `availabilityStatus`, condition from `gradingLabel` (open
+  box, and "Restored" as refurbished, which the model missed) and 20–24
+  specs per page from `idml.specifications`, where the model had listed
+  0–8. With stock read, a Walmart page needs no model call at all. The
+  one stock disagreement is the model's: it read the out-of-stock
+  pre-owned option of a mouse whose new one is in stock. Walmart's
+  shipping labels were misplaced stock wording, so shipping wasn't
+  learned there.
 - [ ] **Review the 46 judge-eval cases** in `eval/data/review.csv`
   (needs a person).
 - [ ] **Remove the old Pakistan fixture from git history** (only before

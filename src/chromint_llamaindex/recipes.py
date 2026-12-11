@@ -10,6 +10,7 @@ and how to read it (money, count, stock wording, ...).
       price: {json: '//script[@id="__NEXT_DATA__"]', path: props.pageProps...price}
       name:  {xpath: '//h1[@id="main-title"]'}
       stock: {xpath: '//*[@data-testid="fulfillment-badge"]', read: stock}
+      specs: {json: '//script[@id="__NEXT_DATA__"]', path: ...specifications, pairs: [name, value]}
 
 Life cycle (`python -m chromint_llamaindex.recipes ...`):
 
@@ -52,11 +53,14 @@ WORK = Path(".recipes")
 #: How each field's raw text is read.
 READ = {
     "price": "money", "list_price": "money", "rating": "number", "rating_count": "count",
-    "stock": "stock", "condition": "condition",
+    "stock": "stock", "condition": "condition", "specs": "specs",
 }
 #: Fields a recipe learns (currency is learned as a constant).
 LEARN = ("name", "brand", "model", "gtin", "mpn", "sku", "price", "list_price",
-         "stock", "condition", "seller", "rating", "rating_count")
+         "stock", "condition", "seller", "shipping", "rating", "rating_count", "specs")
+#: Share of a page's known specs a specs locator must find (or two of
+#: them: a model often lists feature claims the spec table words otherwise).
+SPECS_FOUND = 0.5
 #: Days a rejected site isn't proposed again.
 REJECT_DAYS = 30
 #: Without these an applied recipe is considered broken (stale).
@@ -73,13 +77,16 @@ def read(kind: str, value: Any) -> Any:
         return number(value)
     if kind == "count":
         return count(value)
+    if kind == "specs":
+        return value or None
     if kind == "stock":
-        status = stock.from_schema(value) if "schema.org" in str(value) else None
-        return status or stock.from_text(str(value))[0]
+        text = str(value).strip()
+        # A code (IN_STOCK, InStock, https://schema.org/InStock) or wording.
+        code = stock.from_schema(text) if re.fullmatch(r"[\w./:-]+", text) else None
+        return code if code not in (None, "unknown") else stock.from_text(text)[0]
     if kind == "condition":
         return stock.condition_from_schema(value) or stock.condition_from_text(str(value))
-    text = " ".join(str(value).split())
-    return text or None
+    return _clean(value) or None
 
 
 def _norm(text: Any) -> str:
@@ -89,9 +96,21 @@ def _norm(text: Any) -> str:
 def same(field_name: str, expected: Any, got: Any) -> bool:
     if expected is None or got is None:
         return False
+    if field_name == "specs":  # the known specs are often a few of the page's
+        found = _specs_found(expected, got)
+        return found >= SPECS_FOUND or round(found * len(expected)) >= 2
     if isinstance(expected, (int, float)) and not isinstance(expected, bool):
         return isinstance(got, (int, float)) and abs(float(expected) - float(got)) < 0.005
     return _norm(expected) == _norm(got)
+
+
+def _specs_found(expected: dict[str, str], got: dict[str, str]) -> float:
+    """Share of the expected spec values that `got` has (names are often
+    worded differently: "Color" vs "Colour", "Battery life" vs "Battery")."""
+    if not expected or not isinstance(got, dict):
+        return 0.0
+    have = {_norm(v) for v in got.values()}
+    return sum(_norm(v) in have for v in expected.values()) / len(expected)
 
 
 # ---- locating values ------------------------------------------------------
@@ -107,6 +126,25 @@ def _json_at(data: Any, path: str) -> Any:
         if data is None:
             return None
     return data
+
+
+def _scalar(value: Any) -> bool:
+    return isinstance(value, (str, int, float)) and not isinstance(value, bool) and str(value).strip() != ""
+
+
+def _clean(value: Any) -> str:
+    return " ".join(str(value).split())
+
+
+def _cells(row: Any) -> tuple[str, str] | None:
+    """A table row of two cells (th/td, or two divs) as (name, value)."""
+    kids = [c for c in row if isinstance(c.tag, str)]
+    if len(kids) != 2:
+        return None
+    name, value = (_clean(c.text_content()) for c in kids)
+    if not name or not value or len(name) > 60 or len(value) > 200:
+        return None
+    return name, value
 
 
 class Page:
@@ -130,6 +168,8 @@ class Page:
         """(raw value, element or None) for one locator."""
         if "const" in loc:
             return loc["const"], None
+        if "pairs" in loc:
+            return self.pairs(loc), None
         if "json" in loc:
             return _json_at(self.json(loc["json"]), loc["path"]), None
         if self.root is None:
@@ -143,6 +183,27 @@ class Page:
             if raw is not None and str(raw).strip():
                 return raw, el
         return None, None
+
+    def pairs(self, loc: dict[str, Any]) -> dict[str, str]:
+        """Name/value pairs: a JSON list of objects (`pairs: [name key, value
+        key]`) or table rows of two cells (`rows: xpath`)."""
+        out: dict[str, str] = {}
+        if "json" in loc:
+            items = _json_at(self.json(loc["json"]), loc["path"])
+            key, val = loc["pairs"]
+            for item in items if isinstance(items, list) else []:
+                if isinstance(item, dict) and _scalar(item.get(key)) and _scalar(item.get(val)):
+                    out.setdefault(_clean(item[key]), _clean(item[val]))
+        elif self.root is not None:
+            try:
+                rows = self.root.xpath(loc["rows"])
+            except Exception:
+                rows = []
+            for row in rows:
+                cells = _cells(row)
+                if cells:
+                    out.setdefault(*cells)
+        return {k: v for k, v in out.items() if k and v}
 
     def value(self, field_name: str, loc: dict[str, Any]) -> Any:
         raw, _ = self.locate(loc)
@@ -172,11 +233,12 @@ class Recipe:
             elif name == "stock":
                 raw, _ = page.locate(loc)
                 if raw is not None:
-                    p.stock, p.stock_left = stock.from_text(str(raw)) if "schema.org" not in str(raw) else (
-                        stock.from_schema(raw), None)
+                    p.stock, p.stock_left = read("stock", raw), stock.from_text(str(raw))[1]
+            elif name == "specs":
+                p.specs = page.value(name, loc) or {}
             else:
                 setattr(p, name, page.value(name, loc))
-        p.sources = {k: "recipe" for k in self.fields if getattr(p, k, None) is not None}
+        p.sources = {k: "recipe" for k in self.fields if getattr(p, k, None) not in (None, {})}
         return p
 
     def to_yaml(self) -> str:
@@ -301,6 +363,48 @@ def _candidates_dom(page: Page, field_name: str, want: Any) -> list[dict[str, An
     return [c for _, c in sorted(unique.values(), key=lambda rc: (rc[0], len(rc[1]["xpath"])))][:25]
 
 
+def _candidates_specs(page: Page, want: dict[str, str]) -> list[dict[str, Any]]:
+    """Lists of name/value pairs that hold most of the page's known specs:
+    JSON lists of objects (each pair of their keys tried) and tables."""
+    if page.root is None:
+        return []
+    wanted = {_norm(v) for v in want.values()}
+    need = min(SPECS_FOUND * len(want), 2)
+    out: list[dict[str, Any]] = []
+    for script in page.root.xpath('//script[@id][not(@type="application/ld+json")]'):
+        xp = f'//script[@id="{script.get("id")}"]'
+        stack: list[tuple[str, Any]] = [("", page.json(xp))]
+        seen = 0
+        while stack and seen < 200_000:
+            path, node = stack.pop()
+            seen += 1
+            if isinstance(node, dict):
+                stack += [(f"{path}.{k}" if path else str(k), v) for k, v in node.items() if re.fullmatch(r"[\w$-]+", str(k))]
+            elif isinstance(node, list):
+                items = [i for i in node if isinstance(i, dict)]
+                values = [(k, _norm(v)) for i in items for k, v in i.items() if _scalar(v)]
+                if len({v for _, v in values} & wanted) >= need:
+                    keys = {k for k, _ in values}
+                    for val in {k for k, v in values if v in wanted}:  # the key holding values
+                        for key in keys - {val}:  # and the one naming them
+                            loc = {"json": xp, "path": path, "pairs": [key, val]}
+                            if same("specs", want, page.pairs(loc)):
+                                out.append(loc)
+                stack += [(f"{path}[{i}]", v) for i, v in enumerate(node[:30])]
+    parents: dict[Any, int] = {}
+    for el in page.root.iter():
+        if isinstance(el.tag, str) and el.getparent() is not None and _cells(el):
+            parents[el.getparent()] = parents.get(el.getparent(), 0) + 1
+    for parent, n in parents.items():
+        if n < 2:
+            continue
+        for _, xp in _xpaths_for(parent):
+            loc = {"rows": f"{xp}/*", "pairs": "cells"}
+            if same("specs", want, page.pairs(loc)):
+                out.append(loc)
+    return out
+
+
 @dataclass
 class Sample:
     url: str
@@ -323,6 +427,9 @@ def _quality(field_name: str, loc: dict[str, Any], page: Page) -> tuple[int, int
     number stored as a number beats one inside a sentence, a stable anchor
     beats a class, and fewer list indices and a shorter path win."""
     raw, _ = page.locate(loc)
+    if field_name == "specs":  # embedded data first, then the fullest list
+        where = loc.get("path") or loc.get("rows") or ""
+        return (0 if "json" in loc else 1), -len(raw or {}), len(where)
     numeric = READ.get(field_name) in ("money", "number", "count")
     if numeric:
         typed = 0 if isinstance(raw, (int, float)) or re.fullmatch(r"\s*[$€£]?\s*[\d,.]+\s*", str(raw)) else 1
@@ -330,6 +437,20 @@ def _quality(field_name: str, loc: dict[str, Any], page: Page) -> tuple[int, int
         typed = 0 if len(str(raw)) < 200 else 1
     where = loc.get("path") or loc.get("xpath") or ""
     return typed, where.count("[") - where.count("[@") + ("class" in where) * 3, len(where)
+
+
+def _known(field_name: str, want: Product) -> bool:
+    """Whether a sample's value for a field can teach a recipe. The values
+    come from the generic steps; some are placeholders or misplaced (a model
+    giving "Out of stock" as the shipping wording)."""
+    v = getattr(want, field_name)
+    if field_name == "stock":
+        return v not in (None, "unknown")
+    if field_name == "specs":
+        return len(v) >= 2
+    if field_name == "shipping":
+        return v is not None and bool(re.search(r"ship|deliver|pick ?up|free", v, re.I))
+    return v is not None
 
 
 def build(host: str, train: list[Sample], holdout: list[Sample]) -> tuple[Recipe, dict[str, Any]]:
@@ -341,14 +462,17 @@ def build(host: str, train: list[Sample], holdout: list[Sample]) -> tuple[Recipe
     recipe = Recipe(host, _url_pattern([s.url for s in train + holdout]))
     report: dict[str, Any] = {"fields": {}, "dropped": {}}
     for name in LEARN:
-        have = [(p, w) for p, w in pages if getattr(w, name) is not None
-                and not (name == "stock" and w.stock == "unknown")]
-        if len(have) < max(2, AGREE * len(pages)):
+        have = [(p, w) for p, w in pages if _known(name, w)]
+        # Specs are known on fewer pages (a model lists a few, not all): two
+        # do, and the list must then be on most pages (checked below).
+        if len(have) < (2 if name == "specs" else max(2, AGREE * len(pages))):
             continue  # most pages don't show it
         cands: list[dict[str, Any]] = []
         for page, want in have[:3]:
-            if name not in ("stock", "condition"):
-                cands += _candidates_json(page, name, getattr(want, name))
+            if name == "specs":
+                cands += _candidates_specs(page, want.specs)
+                continue
+            cands += _candidates_json(page, name, getattr(want, name))
             cands += _candidates_dom(page, name, getattr(want, name))
         seen: set[str] = set()
         scored = []
@@ -368,7 +492,12 @@ def build(host: str, train: list[Sample], holdout: list[Sample]) -> tuple[Recipe
         if -best_hits < AGREE * len(have):
             report["dropped"][name] = f"best locator agrees with only {-best_hits} of {len(have)} pages"
             continue
-        held_ok = _agreement(name, chosen, [(p, w) for p, w in held if getattr(w, name) is not None])
+        if name == "specs":
+            on = sum(len(p.value(name, chosen) or {}) >= 2 for p, _ in pages + held)
+            if on < AGREE * len(pages + held):
+                report["dropped"][name] = f"the list is on only {on} of {len(pages + held)} pages"
+                continue
+        held_ok = _agreement(name, chosen, [(p, w) for p, w in held if _known(name, w)])
         if held_ok and not all(held_ok):
             report["dropped"][name] = "right on the training pages, wrong on the held-out page"
             continue
@@ -448,10 +577,18 @@ def render_report(recipe: Recipe, report: dict[str, Any], got: list[Sample]) -> 
                 v, want = loc.get("const"), s.want.currency
             else:
                 v, want = page.value(name, loc), getattr(s.want, name)
-            mark = "✓" if same(name, want, v) else f"✗ (expected {want!r})"
+            if name == "specs":
+                mark = "✓" if same(name, want, v) else (
+                    f"✗ (found {_specs_found(want, v):.0%} of {len(want)} known)" if want else "(none known)")
+                v = f"{len(v or {})} specs"
+            elif name != "currency" and not _known(name, s.want):
+                mark = "(not known)"
+            else:
+                mark = "✓" if same(name, want, v) else f"✗ (expected {want!r})"
             cells.append(f"{str(v)[:40]} {mark}")
         agree = report.get("fields", {}).get(name, {}).get("agree", "")
-        where = loc.get("xpath") or (f"{loc.get('json')} → {loc.get('path')}" if "json" in loc else f"always {loc.get('const')}")
+        where = loc.get("xpath") or loc.get("rows") or (
+            f"{loc.get('json')} → {loc.get('path')}" if "json" in loc else f"always {loc.get('const')}")
         lines.append(f"| {name} | `{str(where)[:90]}` {agree} | " + " | ".join(cells) + " |")
     if report.get("dropped"):
         lines += ["", "Not learned:"] + [f"- {k}: {v}" for k, v in report["dropped"].items()]
@@ -474,8 +611,10 @@ def approve(host: str, work: Path = WORK) -> Path:
     for s in samples(host, work):
         k = _key(s.url)
         shutil.copy(work / "samples" / host / f"{k}.html.gz", fixtures / f"{k}.html.gz")
-        want = {n: getattr(s.want, n) for n in recipe.fields if n != "currency"}
-        want["currency"] = s.want.currency
+        # What the recipe reads, as the reviewer saw and approved it (the
+        # samples' own values can be wrong: the report marks those ✗).
+        got = recipe.apply(s.html, s.url)
+        want = {n: getattr(got, n) for n in recipe.fields}
         (fixtures / f"{k}.json").write_text(json.dumps({"url": s.url, "expect": want}, indent=1))
     for suffix in (".yaml", ".md"):
         (work / "proposed" / f"{host}{suffix}").unlink(missing_ok=True)
@@ -519,6 +658,8 @@ def _context(page: Page, loc: dict[str, Any], width: int = 140) -> str:
     if "const" in loc:
         return f"always {loc['const']}"
     raw, el = page.locate(loc)
+    if "pairs" in loc:
+        return f"{len(raw)} specs: " + "; ".join(f"{k}: {v}" for k, v in list(raw.items())[:3])[:width]
     if el is None:
         return f"{loc.get('path', '')} = {str(raw)[:80]!r}"
     around = el.getparent() if el.getparent() is not None else el

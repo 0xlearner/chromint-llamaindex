@@ -21,5 +21,5 @@ def test_recipe_reads_its_pages(recipe, fixture):
     html = gzip.open(fixture.with_suffix(".html.gz"), "rt").read()
     got = recipe.apply(html, case["url"])
     for name, want in case["expect"].items():
-        if want is not None and name in recipe.fields:
+        if want not in (None, {}) and name in recipe.fields:
             assert recipes.same(name, want, getattr(got, name)), (name, want, getattr(got, name))
