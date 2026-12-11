@@ -1,4 +1,5 @@
 import json
+import dataclasses
 
 from chromint_llamaindex import llm_extract, recipes
 from chromint_llamaindex.compare import Identity, _best_link, model_tokens
@@ -445,3 +446,13 @@ def test_stock_wording_is_verbatim_and_elements_are_spaced():
     assert p.stock is None  # "in" and "stock" are on the page, "In stock" isn't
     _, p = llm_extract.ground({"page_type": "product", "stock_text": "Out of stock"}, text, "u")
     assert p.stock == "out_of_stock"
+
+
+def test_a_zero_price_is_not_a_sample(tmp_path):
+    """Shopify shows 0.00 for a product that isn't for sale; learning a
+    price locator from it would teach the recipe to read 0."""
+    s = SAMPLES[0]
+    free = dataclasses.replace(s.want, price=0.0)
+    assert recipes.save_sample(s.url, s.html, free, "product", tmp_path) is False
+    assert recipes.save_sample(s.url, s.html, s.want, "product", tmp_path) is True
+    assert len(list((tmp_path / "samples").rglob("*.json"))) == 1

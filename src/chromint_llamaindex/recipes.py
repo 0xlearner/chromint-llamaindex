@@ -522,16 +522,19 @@ def _key(url: str) -> str:
     return hashlib.sha1(url.encode()).hexdigest()[:10]
 
 
-def save_sample(url: str, html: str, product: Product, page_type: str, work: Path = WORK) -> None:
-    """Keep a product page and what the generic steps read from it."""
-    if page_type != "product" or product.price is None or not product.name:
-        return
+def save_sample(url: str, html: str, product: Product, page_type: str, work: Path = WORK) -> bool:
+    """Keep a product page and what the generic steps read from it. A price
+    of 0 is a product not for sale (Shopify shows 0.00), not a price to
+    learn from."""
+    if page_type != "product" or not product.price or product.price <= 0 or not product.name:
+        return False
     d = work / "samples" / (urlsplit(url).hostname or "unknown")
     d.mkdir(parents=True, exist_ok=True)
     k = _key(url)
     with gzip.open(d / f"{k}.html.gz", "wt") as f:
         f.write(html)
     (d / f"{k}.json").write_text(json.dumps({"url": url, "product": product.to_dict()}, indent=1))
+    return True
 
 
 def samples(host: str, work: Path = WORK) -> list[Sample]:
@@ -703,9 +706,7 @@ async def _sample(url: str, extra: int, work: Path) -> None:
                     print(f"  {u}: couldn't read it ({f.trace()})")
                     continue
                 kind, product, _ = await read_product(f.final_url, f.html, llm=llm)
-                saved = kind == "product" and product is not None and product.price is not None
-                if saved:
-                    save_sample(f.final_url, f.html, product, kind, work)
+                saved = product is not None and save_sample(f.final_url, f.html, product, kind, work)
                 print(f"  {'saved' if saved else 'skipped'} ({kind}): {f.final_url}")
                 if u == url:  # sibling product pages of the same template
                     root = html_tree(f.html)
