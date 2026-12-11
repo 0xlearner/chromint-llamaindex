@@ -101,3 +101,11 @@ def test_no_featured_offer():
     p = amazon.parse_product(page_, "https://www.amazon.com/dp/B000000002")
     assert (p.price, p.availability) == (None, "No featured offers available")
     assert "no featured offer" in amazon.to_markdown(p)
+
+
+def test_landing_pages_go_to_the_product_page():
+    assert amazon.product_page("https://www.amazon.com/clp/B098RKWHHZ") == "https://www.amazon.com/dp/B098RKWHHZ"
+    assert amazon.product_page("https://www.amazon.com/clp/B098RKWHHZ?ref=x") == "https://www.amazon.com/dp/B098RKWHHZ"
+    assert amazon.product_page("https://www.amazon.com/dp/B098RKWHHZ") is None  # already one
+    assert amazon.product_page("https://www.amazon.com/s?k=switch") is None
+    assert amazon.product_page("https://example.com/clp/B098RKWHHZ") is None

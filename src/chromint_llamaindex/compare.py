@@ -599,7 +599,7 @@ class Comparison:
             row.reviews_url = f.final_url
 
     async def _visit(self, row: StoreRow, ident: Identity | None, llm: Any) -> None:
-        url, tried = row.url, set()
+        url, tried = amazon.product_page(row.url) or row.url, set()
         for _ in range(self.budget.pages_per_store):
             tried.add(url)
             f = await self._fetch(url)

@@ -17,7 +17,7 @@ import time
 from llama_index.core.agent.workflow import ToolCall, ToolCallResult
 
 from chromint_llamaindex.reader import ChromintWebReader
-from chromint_llamaindex.tools import ToolLog, value_agent
+from chromint_llamaindex.tools import ToolLog, fetch_trace, value_agent
 
 DEFAULT = "Is the Sony WH-1000XM5 (Amazon ASIN B09XS7JWHH) good value right now?"
 
@@ -41,14 +41,7 @@ async def main() -> None:
     print("\n" + "=" * 78 + f"\n{question}\n" + "=" * 78)
     print(str(answer))
     print("\n--- how each page was fetched ---")
-    for doc in log.docs:
-        m = doc.metadata
-        print(f"{m['fetched_via']:8} {m.get('page_kind', ''):22} {m.get('seconds', '?'):>5}s  "
-              f"{m.get('trace', '')}\n         {m['url'][:90]}")
-        if m["fetched_via"] == "compare":  # what happened inside the comparison
-            for line in doc.text.splitlines():
-                if line.startswith(("Used:", "Stopped", "- ", "Cheapest", "New recipe")):
-                    print(f"         {line[:110]}")
+    print("\n".join(fetch_trace(log)))
     print(f"total {time.monotonic() - start:.0f}s")
 
 

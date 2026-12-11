@@ -56,6 +56,21 @@ class ToolLog:
     docs: list[Document] = field(default_factory=list)
 
 
+def fetch_trace(log: ToolLog) -> list[str]:
+    """How each page behind an answer was fetched, and what happened inside
+    each comparison: one or two lines per Document."""
+    lines = []
+    for doc in log.docs:
+        m = doc.metadata
+        lines.append(f"{m['fetched_via']:8} {m.get('page_kind', ''):22} {m.get('seconds', '?'):>5}s  "
+                     f"{m.get('trace', '')}")
+        lines.append(f"         {m['url'][:90]}")
+        if m["fetched_via"] == "compare":
+            lines += [f"         {line[:110]}" for line in doc.text.splitlines()
+                      if line.startswith(("Used:", "Stopped", "- ", "Cheapest", "New recipe"))]
+    return lines
+
+
 def make_tools(
     reader: ChromintWebReader, log: ToolLog | None = None, budget: Budget | None = None
 ) -> list[FunctionTool]:
@@ -95,7 +110,12 @@ def make_tools(
         each aspect (quality, sound, comfort, value for money, durability...)
         with positive/negative mention counts and review quotes. Full review
         pages need a sign-in; this is the review data available."""
-        return render(await fetch(amazon.asin_url(url_or_asin) or url_or_asin.strip()))
+        url = amazon.asin_url(url_or_asin)
+        if url is None and not url_or_asin.strip().startswith(("http://", "https://")):
+            return (f"{url_or_asin!r} is not an ASIN or an amazon.com URL. Find the product's "
+                    "Amazon page first (web_search \"<product> amazon\", or compare_product's "
+                    "Amazon row) and pass its ASIN or URL.")
+        return render(await fetch(url or url_or_asin.strip()))
 
     async def compare_product(product: str, color: str = "", size: str = "", capacity: str = "") -> str:
         """Compare one product across stores: finds stores with Brave, reads

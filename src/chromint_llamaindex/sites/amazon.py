@@ -79,6 +79,17 @@ def is_product_url(url: str) -> bool:
     return (parts.hostname or "").endswith("amazon.com") and bool(_ASIN_PATH.search(parts.path))
 
 
+def product_page(url: str) -> str | None:
+    """The /dp/ page for an amazon.com URL that names an ASIN another way
+    (/clp/ASIN, a landing page Brave links to); None if it's already a
+    product page or names no ASIN. Only the /dp/ page parses."""
+    parts = urlsplit(url)
+    if not (parts.hostname or "").endswith("amazon.com") or is_product_url(url):
+        return None
+    m = re.search(r"/clp/([A-Z0-9]{10})(?:[/?]|$)", parts.path)
+    return asin_url(m.group(1)) if m else None
+
+
 def asin_url(value: str) -> str | None:
     """The amazon.com product URL for an ASIN, or None if `value` isn't one."""
     value = value.strip()

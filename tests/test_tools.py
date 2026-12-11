@@ -26,7 +26,26 @@ async def test_tools_route_and_cap():
     out = await tools["amazon_product"].acall(url_or_asin="B09XS7JWHH")
     assert reader.urls[-1] == "https://www.amazon.com/dp/B09XS7JWHH"
     assert "[... cut at 8000 of 20000 characters]" in out.content
+    named = await tools["amazon_product"].acall(url_or_asin="Sony WH-1000XM5")
+    assert "not an ASIN" in named.content and len(reader.urls) == 1  # nothing fetched
     await tools["web_search"].acall(query="sony wh-1000xm5 price")
     assert reader.urls[-1] == "https://search.brave.com/search?q=sony+wh-1000xm5+price"
     await tools["read_url"].acall(url="https://example.com/a")
     assert len(log.docs) == 3
+
+
+def test_scenarios_build_agents_on_the_same_tools():
+    from datetime import date
+
+    from llama_index.core.llms import MockLLM
+
+    from chromint_llamaindex.scenarios import EVIDENCE, SCENARIOS, scenario_agent
+
+    assert set(SCENARIOS) == {"procurement", "competitor_watch", "voice_of_customer", "marketplace"}
+    for name, s in SCENARIOS.items():
+        agent = scenario_agent(name, FakeReader(), llm=MockLLM())
+        assert {t.metadata.name for t in agent.tools} == {"compare_product", "web_search", "read_url",
+                                                           "amazon_product"}
+        assert agent.system_prompt.endswith(EVIDENCE) and "{today}" not in agent.system_prompt
+        assert s.questions, name
+    assert date.today().isoformat() in scenario_agent("competitor_watch", FakeReader(), llm=MockLLM()).system_prompt
