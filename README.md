@@ -162,29 +162,33 @@ redirects, app shells).
 
 Labels come from a third model (DeepSeek V4 Pro) with a written rubric and a
 richer view of each page than either judge gets; it doesn't know which probe
-made the response. They're not human labels yet: `eval/evaluate.py` writes
-every case where labeler, rules and decider disagree on the ladder's action
-(46) to `review.csv`, and corrections in `corrections.jsonl` override.
+made the response. `eval/evaluate.py` writes every case where labeler, rules
+and decider disagree on the ladder's action to `review.csv`, and corrections
+in `corrections.jsonl` override. Those 46 cases were checked by a person
+(2026-12-11): 41 labels stood, 5 changed (two "Redirecting to sign in…"
+shells are sign-in walls, a `/login` that shows qz.com's missing-page shell
+and a cinema page redirected to the homepage are not found, and Nike's
+men's-shoes listing is content).
 
 | Judge | Ladder action right (accept / escalate / stop) | 95% CI |
 |---|---|---|
-| Rules alone | 425/469 (90.6%) | 87.6–92.9% |
-| Decision model alone | 457/469 (97.4%) | 95.6–98.5% |
-| `auto` (rules, model when unsure) | 453/469 (96.6%) | 94.5–97.9% |
+| Rules alone | 424/469 (90.4%) | 87.4–92.8% |
+| Decision model alone | 460/469 (98.1%) | 96.4–99.0% |
+| `auto` (rules, model when unsure) | 456/469 (97.2%) | 95.3–98.4% |
 
-- **On the same responses, the model is right where the rules are wrong 34
-  times, the reverse 2 times** (exact McNemar p = 2·10⁻⁸). Page-kind accuracy
-  tells the same story: 89.6% vs 97.4%.
+- **On the same responses, the model is right where the rules are wrong 36
+  times, never the reverse** (exact McNemar p = 3·10⁻¹¹). Page-kind accuracy
+  tells the same story: 89.3% vs 97.9%.
 - **The gap is in the hard strata.** On the pages Brave ranked, all three
-  score 99.3%. On `/login` probes, rules 80.7% vs model 95.2%; on the curated
-  cases, 76.5% vs 97.1%. Rules mostly fail by calling a sign-in page an app
-  shell (13; an unneeded browser launch) or content (9; a login form handed
+  score 99.3%. On `/login` probes, rules 79.3% vs model 96.6%; on the curated
+  cases, 79.4% vs 100%. Rules mostly fail by calling a sign-in page an app
+  shell (15; an unneeded browser launch) or content (8; a login form handed
   to the agent), and by taking a soft 404 for content (15).
-- **The model's remaining misses** are mostly soft 404s: `/login` or a made-up
-  path that silently redirects to the homepage (8), which is arguably content
-  anyway. Labeler and model also split on two "Redirecting to sign in…"
-  shells.
-- **`auto` asks the model for 15% of responses** and gets 96.6%, close to
+- **The model's remaining misses are all soft 404s:** `/login` or a made-up
+  path that silently serves the homepage, taken for content (7) or an app
+  shell (2). The page isn't what the URL asked for, so the ladder should
+  stop there, not hand the homepage to the agent.
+- **`auto` asks the model for 15% of responses** and gets 97.2%, close to
   the model alone without its cost on the other 85%. Hosted on codiv.ai a
   call takes 4.2 s median, so rules come first. Self-hosted on a GPU, the
   project reports 0.1–0.6 s.
@@ -745,7 +749,9 @@ completes it.
   pre-owned option of a mouse whose new one is in stock. Walmart's
   shipping labels were misplaced stock wording, so shipping wasn't
   learned there.
-- [ ] **Review the 46 judge-eval cases** in `eval/data/review.csv`
-  (needs a person).
+- [x] **Review the 46 judge-eval cases** in `eval/data/review.csv`.
+  Checked by a person: 41 labels stood and 5 changed. The model's action
+  accuracy is now 98.1% (from 97.4%), `auto` 97.2%; every remaining model
+  miss is a soft 404.
 - [ ] **Remove the old Pakistan fixture from git history** (only before
   making the repo public; rewrites commit IDs).
