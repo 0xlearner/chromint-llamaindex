@@ -296,8 +296,32 @@ the check's comparison: `eval/hydration.py crawl`.)
   needs does better still: `FetchLadder.render(url, until=pattern)` waits
   for the price or table it's after.
 
+**When the browser reads the page.** Waiting for the network to go quiet
+isn't enough: 59 of 191 pages never go quiet in 25 s (ads, live data),
+and app pages fill in after it. The browser now waits for network quiet
+(at most 6 s), scrolls once, and reads when the text hasn't grown for 2 s
+(at most 10 s more). Measured within one visit against the text at 25 s
+(`eval/waits.py timeline`, 3 tabs):
+
+| Wait | Median after open | Slowest 10% | Pages with ≥ 90% of the text |
+|---|---|---|---|
+| Network quiet, cap 15 s (before) | 5.2 s | 15.0 s | 172/191 |
+| Quiet (cap 6 s), scroll, text still 2 s (now) | 7.6 s | 9.0 s | **182/191** |
+| Fixed 15 s | 15.0 s | 15.0 s | 188/191 |
+
+**No cheaper renderer.** `eval/renderers.py` read the same 200 pages with
+the ladder's Chrome, the same Chrome with images, web fonts and
+autoplaying media switched off, and chrome-headless-shell 159 (Chrome for
+Testing, with the windowed Chrome's User-Agent). Blocking saved no time
+(16.8 s vs 16.9 s median with 9 tabs busy) and 7% memory, and lost text:
+164 of 187 pages had ≥ 90% of Chrome's text. The headless shell used a
+third less memory but had 128 of 185, a different TLS fingerprint (JA4:
+16 extensions, not 17) and header order, `HeadlessChrome` in its client
+hints, no plugins or WebGL, and chromint refused every session it made.
+
 Rebuild it: `eval/hydration.py fetch` → `expand` → `label` → `evaluate` →
-`crawl` (the model's answers are cached in
+`crawl`; `eval/waits.py timeline` → `analyze-timeline`; `eval/renderers.py
+identity|content --shell PATH` (the model's answers are cached in
 `eval/data/hydration_decider.jsonl`).
 
 ### Amazon

@@ -290,10 +290,12 @@ class FetchLadder:
             for visit in range(2):
                 run = await context.open(url)
                 page = run.page
-                await _settle(page)
+                await _settle(page, timeout_ms=6_000)
                 await _pass_guest_gate(page, url)
                 if until is not None:
                     await _await_text(page, until, wait)
+                else:
+                    await _await_still(page)
                 html = await page.content()
                 final_url = await page.url()
                 # The browser shows no status; a rendered page counts as 200.
@@ -477,6 +479,29 @@ async def _await_text(page: Page, pattern: re.Pattern[str], timeout: float) -> b
         if time.monotonic() >= deadline:
             return False
         await asyncio.sleep(1.0)
+
+
+async def _await_still(page: Page, still: float = 2.0, cap: float = 10.0) -> None:
+    """Scroll once (deferred parts load when seen), then wait until the
+    visible text stops growing for `still` seconds, at most `cap`. Network
+    quiet alone isn't the signal: a third of pages never go quiet (ads,
+    live data), and app pages fill in after it (eval/waits.py)."""
+    try:
+        await page.evaluate("window.scrollTo(0, document.body.scrollHeight / 3)")
+    except ChromintError:
+        pass
+    start = last_growth = time.monotonic()
+    best = 0
+    while time.monotonic() - start < cap:
+        await asyncio.sleep(0.5)
+        try:
+            n = len((await page.text()).split())
+        except ChromintError:
+            continue  # mid-navigation
+        if n > best * 1.02 + 5:
+            best, last_growth = n, time.monotonic()
+        if time.monotonic() - last_growth >= still and best >= 30:
+            return
 
 
 async def _await_change(page: Page, html: str, timeout: float = 15.0) -> tuple[str, str] | None:
