@@ -138,7 +138,11 @@ automate against it.
 ```
 
 - **Judge (`judge.py`).** Cheap rules settle the clear cases: 403/429, known
-  challenge pages, a long page of real text. A System One model
+  challenge pages, a password field on a short page, a long page of real
+  text that stayed where it was asked for (flagged `partial` when its HTML
+  looks only partly rendered). Link-heavy pages and redirects to
+  another section, a parent path or the homepage go to the model, which is
+  shown both the requested and the final URL. A System One model
   ([pplx-decider-v1.3](https://huggingface.co/perplexity-ai/pplx-decider-v1.3)
   on [codiv.ai](https://codiv.ai/)) answers the rest. It reads a compact
   summary of the response once and returns calibrated probabilities for "is
@@ -177,30 +181,101 @@ men's-shoes listing is content).
 
 | Judge | Ladder action right (accept / escalate / stop) | 95% CI |
 |---|---|---|
-| Rules alone | 424/469 (90.4%) | 87.4–92.8% |
-| Decision model alone | 460/469 (98.1%) | 96.4–99.0% |
-| `auto` (rules, model when unsure) | 456/469 (97.2%) | 95.3–98.4% |
+| Rules alone | 440/469 (93.8%) | 91.3–95.7% |
+| Decision model alone | 463/469 (98.7%) | 97.2–99.4% |
+| `auto` (rules, model when unsure) | 458/469 (97.7%) | 95.8–98.7% |
 
-- **On the same responses, the model is right where the rules are wrong 36
-  times, never the reverse** (exact McNemar p = 3·10⁻¹¹). Page-kind accuracy
-  tells the same story: 89.3% vs 97.9%.
-- **The gap is in the hard strata.** On the pages Brave ranked, all three
-  score 99.3%. On `/login` probes, rules 79.3% vs model 96.6%; on the curated
-  cases, 79.4% vs 100%. Rules mostly fail by calling a sign-in page an app
-  shell (15; an unneeded browser launch) or content (8; a login form handed
-  to the agent), and by taking a soft 404 for content (15).
-- **The model's remaining misses are all soft 404s:** `/login` or a made-up
-  path that silently serves the homepage, taken for content (7) or an app
-  shell (2). The page isn't what the URL asked for, so the ladder should
-  stop there, not hand the homepage to the agent.
-- **`auto` asks the model for 15% of responses** and gets 97.2%, close to
-  the model alone without its cost on the other 85%. Hosted on codiv.ai a
-  call takes 4.2 s median, so rules come first. Self-hosted on a GPU, the
-  project reports 0.1–0.6 s.
+- **On the same responses, the model is right where the rules are wrong 28
+  times, the reverse 5** (exact McNemar p = 7·10⁻⁵). Page-kind accuracy:
+  92.8% vs 98.5%.
+- **The model hands the agent nothing that isn't the page:** 0 false
+  accepts, against 20 for the rules (12 soft 404s, 6 sign-in pages). Its 3
+  refusals of content are `/login` probes that redirect to an unrelated
+  article (zdnet, javacodegeeks), which arguably are soft 404s, and Nike's
+  `/w/mens-shoes` redirected to `/w/`. Its other 3 errors: Best Buy's
+  block taken for a missing page (so no browser retry), and two app shells
+  (WhatsApp Web redirecting to `/login/`, a made-up path) called a sign-in
+  page and a missing page.
+- **Calibration:** Brier 0.004, ECE 0.014 for P(content), and its misses sit
+  at 0.17–0.47, not at the top of the scale.
+- **`auto` asks the model for 16% of responses**, so the other 84% skip a
+  call that takes 1.7 s median hosted on codiv.ai (0.1–0.6 s self-hosted on
+  a GPU, the project reports). Its 4 false accepts are
+  pages the fast accept still takes: three soft 404s served at the URL
+  asked for with thousands of characters of real text, and a forum sign-in
+  page with 1,500 characters around its password field.
+- **The URL doesn't give the answer away.** The made-up-path probes say
+  `page-that-does-not-exist`; `evaluate.py --mask-probes` swaps that for a
+  plausible slug, and every judge's action accuracy stays the same.
+- **Not a held-out result for the rules.** The link-share, text-length and
+  redirect rules and the model's question wording (2026-12-14) were set
+  looking at this set's errors. The model itself is not trained on it.
+
+**Before that change** (rules fast-accepting any 2,000 characters of
+markdown, model shown only the final URL): rules 90.4%, model 98.1%, `auto`
+97.2%. The model's 7 errors were all soft 404s accepted as content, four of
+them at P(content) = 1.00: it couldn't tell a homepage served for a missing
+page from the page, because it never saw which URL was asked for. Asking
+"is this content *at the requested URL*" fixed those but made it accept
+`/login` pages as content (a sign-in form *is* what `/login` asks for); the
+question now names sign-in forms and "an unrelated page served instead of
+the one requested" explicitly.
 
 Rebuild it: `eval/build_set.py` → `eval/fetch.py` → `eval/label.py` →
 `eval/evaluate.py` (the data lands in `eval/data/`, not committed: it's
 third-party HTML).
+
+### Pages that need JavaScript to finish
+
+A response can be real text and still not be the page: the header, a
+legend, a course description, while the scores, standings or listings
+arrive by JavaScript. `eval/hydration.py` measures this on 201 pages
+(the eval's 2xx content and app-shell pages plus 60 pages of sites built as
+JavaScript apps), each fetched over HTTP and, seconds later, in the browser.
+A page is a **shell** when the browser shows the content and HTTP has less
+than half of it (compared by five-word runs, since the two views format
+text differently and counters tick between fetches); **complete** when
+HTTP already has at least three quarters. Of 166 usable pages, 24 are shells.
+The 38 automatic "shell" calls and 14 "unsure" ones were checked by Claude
+against both views (marked `"by": "claude"` in
+`hydration_corrections.jsonl`): 24 shells stood, 10 became complete and 4
+unsure; of the unsure, 10 became complete. Rotating listings
+(Walmart, Glassdoor, Sephora) had their content over HTTP, just
+different items.
+
+Hosts are split in two by a hash; the rule was designed on `dev` only.
+
+| `auto` on the HTTP response | dev (12 shells, 89 complete) | **test**, held out (12 shells, 53 complete) |
+|---|---|---|
+| Shells escalated by the judge alone | 6/12 | 9/12 |
+| … plus pages flagged `partial` | 11/12 | **10/12** |
+| Complete pages flagged (an unneeded browser visit) | 15/89 | **5/53** |
+
+- **Half the dev shells passed as content**, with the model as with the
+  rules: NBA standings, LiveScore, Coursera and Udemy listings had enough
+  server-rendered text to look finished. The model reads the start of the
+  text and can't know that a table is missing. Telling it about the signals
+  below didn't help (one more miss on dev), so it isn't told.
+- **No signal in the HTML separates shells from finished pages.** App
+  state JSON is just as large on fully server-rendered pages (Walmart:
+  1.4 MB), and loading placeholders show up on both. So the signals
+  don't refuse a page. They flag it **`partial`**: ≥ 10 loading
+  placeholders, app state data over 20× the visible text, or tables shipped
+  inside HTML comments (Sports Reference's standings).
+- **Held out, the flag adds one shell in twelve** (Kayak) for a browser
+  visit on 9% of complete pages. Dev looks better (6 → 11) because the rule
+  was designed there. Still missed: Flashscore's scores and Letterboxd's
+  film grid; on dev, Fandango's showtimes.
+- **What a partial page costs is up to the caller.** The flag is in the
+  Document's metadata (`partial: True`, visible to the agent). With
+  `CHROMINT_RENDER_PARTIAL=1` the ladder loads flagged pages in the browser
+  and keeps the browser's version when it has 20% more words. A failed visit
+  keeps the HTTP page. It's off by default. A caller that knows what it
+  needs does better: `FetchLadder.render(url, until=pattern)` waits for the
+  price or table it's after.
+
+Rebuild it: `eval/hydration.py fetch` → `label` → `evaluate` (the
+model's answers are cached in `eval/data/hydration_decider.jsonl`).
 
 ### Amazon
 
@@ -700,6 +775,7 @@ cp .env.example .env    # then fill it in
 | `CHROMINT_PROXY` | `http://user:pass@host:port`. Used only with `CHROMINT_USE_PROXY=1`. |
 | `CHROMINT_OS` | the HTTP identity's OS (default: the host's). |
 | `JUDGE_MODE` | `auto` (default), `decider` or `heuristic`. |
+| `CHROMINT_RENDER_PARTIAL` | `1` loads pages flagged `partial` in the browser too (see [Pages that need JavaScript](#pages-that-need-javascript-to-finish)). Off by default. |
 
 Use a sticky proxy session that lasts at least as long as a saved session
 (30 minutes), so a replay leaves from the IP it was minted on.
@@ -726,6 +802,7 @@ async with ChromintWebReader() as reader:
 | `examples/compare.py "product"` | one product across stores, with budgets |
 | `examples/judge_eval.py` | rules vs decision model on 12 pages, quickly |
 | `eval/evaluate.py` | the full judge eval (see above) |
+| `eval/hydration.py fetch\|label\|evaluate` | HTTP vs browser on 201 pages: does the judge notice a partly rendered page? |
 
 For US prices: `CHROMINT_USE_PROXY=1 xvfb-run -a .venv/bin/python examples/value_agent.py "…"`.
 

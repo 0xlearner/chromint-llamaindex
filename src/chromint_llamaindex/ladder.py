@@ -148,7 +148,7 @@ class FetchLadder:
             replayed = True
             last = await self._via_replay(url, host, attempts)
             if last is not None and (last.ok or not last.verdict.escalate):
-                return last
+                return await self._fill(url, host, last)
             # Walled with the session: it may be the session itself that's
             # flagged, so drop it and try without one before a browser.
             self._drop_session(host)
@@ -158,15 +158,28 @@ class FetchLadder:
             return self._unreached(url, last, attempts)
         last = got or last
         if last is not None and (last.ok or not last.verdict.escalate):
-            return last
+            return await self._fill(url, host, last)
         # One mint per host at a time: URLs of a site that all need the
         # browser wait for the first mint, then replay its session.
         async with self._mint_locks.setdefault(host, asyncio.Lock()):
             if not replayed and self._fresh_session(host) is not None:
                 got = await self._via_replay(url, host, attempts)
                 if got is not None and (got.ok or not got.verdict.escalate):
-                    return got
+                    return await self._fill(url, host, got)
         return await self._browse(url, host, attempts, last, reserve=self.browser_reserve)
+
+    async def _fill(self, url: str, host: str, got: Fetched) -> Fetched:
+        """`got`, or the browser's version of the page when `got` looks only
+        partly rendered (and `render_partial` is on) and the browser shows
+        clearly more text. Never worse than `got`: a failed visit keeps it."""
+        if not (self.settings.render_partial and got.ok and got.verdict.partial):
+            return got
+        rendered = await self._browse(url, host, [], None, reserve=self.browser_reserve)
+        if rendered.ok and len(rendered.markdown.split()) >= 1.2 * len(got.markdown.split()):
+            rendered.attempts = got.attempts + rendered.attempts
+            return rendered
+        got.attempts.extend(rendered.attempts)
+        return got
 
     async def render(self, url: str, until: re.Pattern[str] | None = None, wait: float = 10.0) -> Fetched:
         """Load `url` in the browser even though plain HTTP read it: for
@@ -284,7 +297,7 @@ class FetchLadder:
         attempts: list[Attempt],
     ) -> Fetched:
         markdown = await asyncio.to_thread(to_markdown, text, content_type, final_url)
-        verdict = await self.judge.assess(Observed(status, final_url, text, markdown, content_type))
+        verdict = await self.judge.assess(Observed(status, final_url, text, markdown, content_type, requested=url))
         attempts.append(Attempt(tier, time.monotonic() - start, status, verdict))
         return Fetched(
             url=url,

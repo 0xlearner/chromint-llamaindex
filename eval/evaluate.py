@@ -9,22 +9,35 @@ by stratum, and writes eval/data/review.csv: every response where the
 labeler, the rules and the decider don't all agree on the action, or the
 labeler wasn't sure. Human corrections go in eval/data/corrections.jsonl
 ({"url": ..., "label": ...}) and override the labeler's.
+
+Decider answers are keyed by what the decider was shown (state and
+questions), so changing either asks again.
+
+    python eval/evaluate.py --mask-probes
+
+swaps the made-up path's tell-tale words ("page-that-does-not-exist") for a
+plausible slug before judging, so neither judge can read the answer off the
+URL.
 """
 
 from __future__ import annotations
 
 import asyncio
 import csv
+import hashlib
 import gzip
 import json
 import math
+import sys
 import time
 from pathlib import Path
 
 from chromint_llamaindex.config import Settings
-from chromint_llamaindex.judge import ESCALATE, Judge, Observed, fallback, heuristic
+from chromint_llamaindex.judge import QUESTIONS, ESCALATE, Judge, Observed, fallback, heuristic, state
 
 DATA = Path(__file__).parent / "data"
+#: What the missing-page probe's path says, and what --mask-probes says instead.
+PROBE_TELL, PROBE_MASK = "-page-that-does-not-exist", "-winter-collection-2026"
 #: What the ladder does with each kind.
 ACTION = {kind: "escalate" for kind in ESCALATE} | {
     "content": "accept", "login_wall": "stop", "not_found": "stop",
@@ -58,9 +71,16 @@ def mcnemar(a_right: list[bool], b_right: list[bool]) -> tuple[int, int, float]:
     return b, c, min(1.0, 2 * tail)
 
 
+def shown(o: Observed) -> str:
+    """A key for what the decider sees of `o`."""
+    return hashlib.sha256(json.dumps([state(o), QUESTIONS], sort_keys=True).encode()).hexdigest()[:16]
+
+
 async def decider_answers(rows: list[dict], obs: dict[str, Observed]) -> dict[str, dict]:
     path = DATA / "decider.jsonl"
-    cache = {json.loads(x)["url"]: json.loads(x) for x in path.open()} if path.exists() else {}
+    cached = [json.loads(x) for x in path.open()] if path.exists() else []
+    by_key = {e["key"]: e for e in cached if "key" in e}
+    cache = {r["url"]: by_key[shown(obs[r["url"]])] for r in rows if shown(obs[r["url"]]) in by_key}
     todo = [r for r in rows if r["url"] not in cache]
     if todo:
         print(f"asking the decider about {len(todo)} responses ...", flush=True)
@@ -76,7 +96,7 @@ async def decider_answers(rows: list[dict], obs: dict[str, Observed]) -> dict[st
                 except Exception:  # 529 when busy: back off
                     await asyncio.sleep(5 * (attempt + 1))
                     continue
-                entry = {"url": r["url"], "page_kind": v.page_kind, "ok": v.ok,
+                entry = {"url": r["url"], "key": shown(obs[r["url"]]), "page_kind": v.page_kind, "ok": v.ok,
                          "p_content": v.p_content, "seconds": time.monotonic() - start}
                 cache[r["url"]] = entry
                 with path.open("a") as f:
@@ -102,10 +122,14 @@ async def main() -> None:
         for c in map(json.loads, corrections_path.open()):
             labels[c["url"]] = {**labels.get(c["url"], {}), **c, "confidence": "human"}
     rows = [responses[u] for u, x in labels.items() if x.get("label") and u in responses]
+    mask = (lambda u: u.replace(PROBE_TELL, PROBE_MASK)) if "--mask-probes" in sys.argv else (lambda u: u)
     obs = {
-        r["url"]: Observed(r["status"], r["final_url"], r["html"], r["markdown"], r.get("content_type"))
+        r["url"]: Observed(r["status"], mask(r["final_url"]), r["html"], r["markdown"], r.get("content_type"),
+                           requested=mask(r["url"]))
         for r in rows
     }
+    if "--mask-probes" in sys.argv:
+        print(f"probe paths masked: {PROBE_TELL!r} -> {PROBE_MASK!r}")
     decided = await decider_answers(rows, obs)
     rows = [r for r in rows if r["url"] in decided]
 
@@ -157,6 +181,25 @@ async def main() -> None:
             if t != g:
                 errs[f"{x['truth']}->{x[j]}"] = errs.get(f"{x['truth']}->{x[j]}", 0) + 1
         print(f"{j:8}", dict(sorted(errs.items(), key=lambda kv: -kv[1])))
+
+    print("\n== false accepts (a non-content page handed over) / false refusals (content not accepted) ==")
+    for j in ("rules", "decider", "auto"):
+        fa = sum(ACTION[x[j]] == "accept" != ACTION[x["truth"]] for x in results)
+        fr = sum(ACTION[x["truth"]] == "accept" != ACTION[x[j]] for x in results)
+        print(f"{j:8} false accepts {fa:3}   false refusals {fr:3}")
+
+    ps = [(decided[x["r"]["url"]]["p_content"], x["truth"] == "content") for x in results
+          if decided[x["r"]["url"]].get("p_content") is not None]
+    if ps:
+        brier = sum((p - y) ** 2 for p, y in ps) / len(ps)
+        ece = 0.0
+        for lo, hi in ((0, .1), (.1, .3), (.3, .5), (.5, .7), (.7, .9), (.9, 1.01)):
+            b = [(p, y) for p, y in ps if lo <= p < hi]
+            if b:
+                ece += len(b) / len(ps) * abs(sum(p for p, _ in b) / len(b) - sum(y for _, y in b) / len(b))
+        wrong = sorted(round(p, 2) for p, y in ps if (p >= 0.5) != y)
+        print(f"\n== decider calibration, P(content) ==\nBrier {brier:.3f}, ECE {ece:.3f}; "
+              f"P(content) of its {len(wrong)} misses: {wrong}")
 
     review = [
         x for x in results

@@ -238,3 +238,29 @@ async def test_guest_gate():
     assert gate.clicked == ["Browse as a guest"] and gate.went == ["https://shop.test/p/1"]
     plain = Page("Acme X200 Blender $64.99 Add to cart. Sign in for offers")
     assert not await _pass_guest_gate(plain, "https://shop.test/p/1") and plain.clicked == []
+
+
+async def test_partial_pages_are_rendered_when_asked(tmp_path):
+    settings = Settings(judge_mode="heuristic", codiv_api_key=None, sessions_dir=tmp_path, render_partial=True)
+    ladder = FetchLadder(settings, Judge(settings))
+    partial = Verdict(True, "content", None, "heuristic", partial=True)
+    got = Fetched("https://s.test/a", "https://s.test/a", 200, PAGE, "word " * 100, "text/html", "http",
+                  partial, [Attempt("http", 0.1, 200, partial)])
+    browsed = []
+
+    async def fake_browse(url, host, attempts, last, until=None, wait=0.0, reserve=0):
+        browsed.append(url)
+        v = Verdict(True, "content", None, "heuristic")
+        return Fetched(url, url, 200, PAGE, "word " * words, "text/html", "browser", v,
+                       [Attempt("browser", 2.0, 200, v)])
+
+    ladder._browse = fake_browse
+    words = 500  # the browser shows much more: its version is kept
+    f = await ladder._fill("https://s.test/a", "s.test", got)
+    assert f.tier == "browser" and [a.tier for a in f.attempts] == ["http", "browser"]
+    words = 105  # about the same: HTTP's version stands
+    f = await ladder._fill("https://s.test/a", "s.test", got)
+    assert f.tier == "http"
+    settings.render_partial = False  # off: no browser visit at all
+    assert (await ladder._fill("https://s.test/a", "s.test", got)) is got and len(browsed) == 2
+    await ladder.judge.aclose()

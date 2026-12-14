@@ -31,6 +31,13 @@ class Settings:
     judge_mode: str = field(default_factory=lambda: _env("JUDGE_MODE", "auto"))
     #: Below this P(real content) the response is in the way.
     threshold: float = 0.5
+    #: Load a page in the browser too when HTTP got content whose HTML looks
+    #: only partly rendered (`Verdict.partial`), and keep the browser's version
+    #: if it shows clearly more. Costs a browser visit for about one content
+    #: page in ten; off unless CHROMINT_RENDER_PARTIAL=1.
+    render_partial: bool = field(
+        default_factory=lambda: (_env("CHROMINT_RENDER_PARTIAL", "") or "").lower() in ("1", "true", "yes")
+    )
     #: `scheme://user:pass@host:port`, for the HTTP client, replays and mints.
     #: Opt in with CHROMINT_USE_PROXY=1 (it's metered; dev runs go direct).
     proxy: str | None = field(default_factory=lambda: _proxy("CHROMINT_PROXY"))

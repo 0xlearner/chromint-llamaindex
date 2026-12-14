@@ -76,6 +76,8 @@ def to_document(f: Fetched) -> Document:
         "status": f.status,
         "judge": v.source if v else None,
         "p_content": round(v.p_content, 3) if v and v.p_content is not None else None,
+        # Read over HTTP, but the HTML suggests a browser would show more.
+        "partial": True if v and v.ok and v.partial and f.tier != "browser" else None,
         "trace": f.trace(),
         "seconds": round(sum(a.seconds for a in f.attempts), 1),
         "fetched_at": _now(),
