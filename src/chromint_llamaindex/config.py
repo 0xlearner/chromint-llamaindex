@@ -31,12 +31,16 @@ class Settings:
     judge_mode: str = field(default_factory=lambda: _env("JUDGE_MODE", "auto"))
     #: Below this P(real content) the response is in the way.
     threshold: float = 0.5
-    #: Load a page in the browser too when HTTP got content whose HTML looks
-    #: only partly rendered (`Verdict.partial`), and keep the browser's version
-    #: if it shows clearly more. Costs a browser visit for about one content
-    #: page in ten; off unless CHROMINT_RENDER_PARTIAL=1.
-    render_partial: bool = field(
-        default_factory=lambda: (_env("CHROMINT_RENDER_PARTIAL", "") or "").lower() in ("1", "true", "yes")
+    #: When a page HTTP read is also loaded in the browser to check it's
+    #: complete (rendermemory.py): "off" never; "suspect" for a page of a
+    #: template never checked whose HTML looks partly rendered; "host" also
+    #: for a new template on a host with no checks yet or with a template
+    #: that needed the browser; "new" for the first page of every template.
+    #: In all but "off", templates known to need the
+    #: browser go there, and known-good ones are re-checked on a sample.
+    render_check: str = field(default_factory=lambda: _render_check())
+    render_memory_dir: Path = field(
+        default_factory=lambda: Path(_env("RENDER_MEMORY_DIR", ".render-memory"))
     )
     #: `scheme://user:pass@host:port`, for the HTTP client, replays and mints.
     #: Opt in with CHROMINT_USE_PROXY=1 (it's metered; dev runs go direct).
@@ -64,6 +68,13 @@ class Settings:
     #: A saved session older than this (s) is minted again.
     session_max_age: float = 30 * 60
     sessions_dir: Path = field(default_factory=lambda: Path(_env("SESSIONS_DIR", ".sessions")))
+
+
+def _render_check() -> str:
+    value = (_env("CHROMINT_RENDER_CHECK", "") or "").lower()
+    if value in ("off", "suspect", "host", "new"):
+        return value
+    return "suspect"
 
 
 def _host_os() -> str:

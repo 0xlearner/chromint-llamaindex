@@ -240,27 +240,36 @@ async def test_guest_gate():
     assert not await _pass_guest_gate(plain, "https://shop.test/p/1") and plain.clicked == []
 
 
-async def test_partial_pages_are_rendered_when_asked(tmp_path):
-    settings = Settings(judge_mode="heuristic", codiv_api_key=None, sessions_dir=tmp_path, render_partial=True)
+async def test_render_checks_learn_per_template(tmp_path):
+    settings = Settings(judge_mode="heuristic", codiv_api_key=None, sessions_dir=tmp_path,
+                        render_check="suspect", render_memory_dir=tmp_path / "mem")
     ladder = FetchLadder(settings, Judge(settings))
-    partial = Verdict(True, "content", None, "heuristic", partial=True)
-    got = Fetched("https://s.test/a", "https://s.test/a", 200, PAGE, "word " * 100, "text/html", "http",
-                  partial, [Attempt("http", 0.1, 200, partial)])
+    header = "Scores | Fixtures | Tables | Sign in | " * 3
+    table = " ".join(f"club{i} played {i} won {i % 7} drew {i % 3} points {i * 2}" for i in range(60))
     browsed = []
+
+    def http(url, partial):
+        v = Verdict(True, "content", None, "heuristic", partial=partial)
+        return Fetched(url, url, 200, PAGE, header, "text/html", "http", v, [Attempt("http", 0.1, 200, v)])
 
     async def fake_browse(url, host, attempts, last, until=None, wait=0.0, reserve=0):
         browsed.append(url)
         v = Verdict(True, "content", None, "heuristic")
-        return Fetched(url, url, 200, PAGE, "word " * words, "text/html", "browser", v,
+        return Fetched(url, url, 200, PAGE, header + table, "text/html", "browser", v,
                        [Attempt("browser", 2.0, 200, v)])
 
     ladder._browse = fake_browse
-    words = 500  # the browser shows much more: its version is kept
-    f = await ladder._fill("https://s.test/a", "s.test", got)
-    assert f.tier == "browser" and [a.tier for a in f.attempts] == ["http", "browser"]
-    words = 105  # about the same: HTTP's version stands
-    f = await ladder._fill("https://s.test/a", "s.test", got)
-    assert f.tier == "http"
-    settings.render_partial = False  # off: no browser visit at all
-    assert (await ladder._fill("https://s.test/a", "s.test", got)) is got and len(browsed) == 2
+    # a new template that doesn't look partly rendered: not checked
+    f = await ladder._fill("https://s.test/league/one", "s.test", http("https://s.test/league/one", False))
+    assert f.tier == "http" and f.completeness is None and not browsed
+    # it looks partly rendered: checked, and the browser had the table
+    f = await ladder._fill("https://s.test/league/one", "s.test", http("https://s.test/league/one", True))
+    assert f.tier == "browser" and f.completeness == "checked"
+    assert [a.tier for a in f.attempts] == ["http", "browser"]
+    # another page of the template goes to the browser without looking suspect
+    f = await ladder._fill("https://s.test/league/two", "s.test", http("https://s.test/league/two", False))
+    assert f.tier == "browser" and len(browsed) == 2
+    settings.render_check = "off"
+    plain = http("https://s.test/league/three", False)
+    assert (await ladder._fill("https://s.test/league/three", "s.test", plain)) is plain and len(browsed) == 2
     await ladder.judge.aclose()

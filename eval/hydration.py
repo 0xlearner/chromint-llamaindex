@@ -4,8 +4,10 @@ over HTTP and in the browser, labeled by what the browser shows that HTTP
 didn't.
 
     python eval/hydration.py fetch      # HTTP + browser for every URL
+    python eval/hydration.py expand     # + up to 4 pages of each seed's template
     python eval/hydration.py label      # labels from the two views, review.csv
     python eval/hydration.py evaluate   # judges on the HTTP responses, dev and test
+    python eval/hydration.py crawl      # the ladder's render policies over each site's pages
 
 The URLs: every eval response that was a 2xx page of content or an app
 shell (the pages Brave ranked and the curated ones), plus pages of sites
@@ -42,6 +44,7 @@ from chromint_llamaindex.content import to_markdown
 from chromint_llamaindex.judge import ESCALATE, Judge, Observed, Verdict, fallback, heuristic, mark_partial
 from chromint_llamaindex.ladder import FetchLadder
 from chromint_llamaindex.pool import HostPool, retrying
+from chromint_llamaindex.rendermemory import HTTP_OK, NEEDS_BROWSER, RenderMemory, coverage, template_key
 
 sys.path.insert(0, str(Path(__file__).parent))
 from evaluate import shown, wilson  # noqa: E402
@@ -80,6 +83,35 @@ SPA = [
     "https://www.discogs.com/search/?q=miles+davis&type=all", "https://www.bandcamp.com/discover",
     "https://www.etsy.com/c/home-and-living", "https://www.allrecipes.com/recipes/17562/dinner/",
 ]
+#: More of the kinds that render partly: sports tables, quotes, travel,
+#: listings, media and stores (2026-12-14, for several pages per template).
+SPA_MORE = [
+    "https://www.espn.com/nfl/standings", "https://www.nfl.com/standings/", "https://www.mlb.com/standings",
+    "https://www.nhl.com/standings", "https://www.bbc.com/sport/football/premier-league/table",
+    "https://www.skysports.com/premier-league-table", "https://www.fotmob.com/leagues/47/table/premier-league",
+    "https://www.sofascore.com/football", "https://www.cricbuzz.com/cricket-match/live-scores",
+    "https://fbref.com/en/comps/9/Premier-League-Stats", "https://www.cbssports.com/nba/standings/",
+    "https://www.nasdaq.com/market-activity/stocks/aapl", "https://www.cnbc.com/quotes/AAPL",
+    "https://stockanalysis.com/stocks/aapl/", "https://www.morningstar.com/stocks/xnas/aapl/quote",
+    "https://www.google.com/finance/quote/AAPL:NASDAQ", "https://coinmarketcap.com/",
+    "https://www.hostelworld.com/st/hostels/europe/portugal/lisbon/", "https://www.trivago.com/",
+    "https://www.rome2rio.com/s/Lisbon/Porto", "https://www.hotels.com/de1688155/hotels-lisbon-portugal/",
+    "https://www.apartments.com/austin-tx/", "https://www.trulia.com/TX/Austin/",
+    "https://www.cars.com/shopping/results/?stock_type=used&makes[]=toyota",
+    "https://www.carvana.com/cars/toyota", "https://www.autotrader.com/cars-for-sale/austin-tx",
+    "https://www.ziprecruiter.com/Jobs/Software-Engineer", "https://www.metacritic.com/browse/game/",
+    "https://genius.com/artists/Taylor-swift", "https://music.apple.com/us/artist/taylor-swift/159260351",
+    "https://podcasts.apple.com/us/genre/podcasts/id26", "https://www.deezer.com/en/channels/explore",
+    "https://www.imdb.com/title/tt0111161/", "https://www.asos.com/us/men/shoes-boots-sneakers/cat/?cid=4209",
+    "https://www.nordstrom.com/browse/men/clothing/shirts", "https://www.gap.com/browse/category.do?cid=1066503",
+    "https://www.aliexpress.us/w/wholesale-headphones.html", "https://www.shein.com/Men-Shirts-c-1980.html",
+    "https://www.accuweather.com/en/us/boston/02108/weather-forecast/348735",
+    "https://www.wunderground.com/forecast/us/ma/boston", "https://www.windy.com/",
+    "https://react.dev/learn", "https://angular.dev/overview", "https://docs.github.com/en/get-started",
+    "https://www.npmjs.com/search?q=react", "https://crates.io/crates/serde", "https://hub.docker.com/_/python",
+    "https://www.reddit.com/r/headphones/top/", "https://bsky.app/profile/nasa.gov",
+    "https://mastodon.social/explore", "https://www.threads.com/@nasa",
+]
 
 
 def host_split(url: str) -> str:
@@ -93,20 +125,76 @@ def candidates() -> list[str]:
     for r in map(json.loads, gzip.open(DATA / "responses.jsonl.gz", "rt")):
         if r.get("stratum") in ("result", "curated") and labels.get(r["url"]) in ("content", "js_shell"):
             urls.append(r["url"])
-    return list(dict.fromkeys(urls + SPA))
+    return list(dict.fromkeys(urls + SPA + SPA_MORE))
+
+
+def read_rows() -> dict[str, dict]:
+    """Every fetched row by URL (the file is appended to; the last row wins)."""
+    rows: dict[str, dict] = {}
+    if not OUT.exists():
+        return rows
+    try:
+        for line in gzip.open(OUT, "rt"):
+            r = json.loads(line)
+            rows[r["url"]] = r
+    except (EOFError, OSError, ValueError):
+        pass  # a row still being written by a running fetch
+    return rows
+
+
+def _segments(url: str) -> tuple[str, ...]:
+    return tuple(x for x in urlsplit(url).path.split("/") if x)
+
+
+def template_of(url: str) -> str:
+    """The group `siblings` puts `url` in: host, depth, all segments but
+    the last, query keys."""
+    parts = urlsplit(url)
+    segs = _segments(url)
+    keys = sorted(q.split("=")[0] for q in parts.query.split("&") if q)
+    return f"{(parts.hostname or '').removeprefix('www.')}/{'/'.join(segs[:-1])}/{{{len(segs)}}}?{','.join(keys)}"
+
+
+def siblings(seed: str, browser_md: str, k: int = 4) -> list[str]:
+    """Up to `k` other pages of the seed's template, from the rendered
+    seed's links: same host, same path depth, same segments except the
+    last, same query keys. A seed with no siblings (a homepage, a single
+    standings page) gives the biggest such group among its links instead,
+    so each site still contributes several pages of one template."""
+    host = (urlsplit(seed).hostname or "").removeprefix("www.")
+    groups: dict[tuple, list[str]] = {}
+    for m in re.finditer(r"\]\((https?://[^)\s]+)\)", browser_md):
+        url = m.group(1).split("#")[0]
+        parts = urlsplit(url)
+        if (parts.hostname or "").removeprefix("www.") != host:
+            continue
+        segs = _segments(url)
+        if len(segs) < 2:  # /teams, /standings, /about: different pages, not a template
+            continue
+        query_keys = tuple(sorted(q.split("=")[0] for q in parts.query.split("&") if q))
+        groups.setdefault((len(segs), segs[:-1], query_keys), []).append(url)
+    seed_segs = _segments(seed)
+    seed_keys = tuple(sorted(q.split("=")[0] for q in urlsplit(seed).query.split("&") if q))
+    own = groups.get((len(seed_segs), seed_segs[:-1], seed_keys), []) if len(seed_segs) >= 2 else []
+    pick = [u for u in dict.fromkeys(own) if _segments(u) != seed_segs]
+    if len(pick) < 2:  # no template around the seed: the biggest group of its links
+        best = max((list(dict.fromkeys(g)) for g in groups.values()), key=len, default=[])
+        pick = best if len(best) >= 3 else []
+    random_pick = sorted(pick, key=lambda u: hashlib.sha256(u.encode()).hexdigest())
+    return random_pick[:k]
 
 
 # ---- fetch ------------------------------------------------------------------
 
 
-async def fetch() -> None:
-    urls = candidates()
-    have = {}
-    if OUT.exists():
-        have = {r["url"]: r for r in map(json.loads, gzip.open(OUT, "rt"))
-                if r.get("http") and r.get("browser") and "error" not in r["browser"]}
+async def fetch_urls(urls: dict[str, dict]) -> None:
+    """Fetch each URL over HTTP and in the browser; `urls` maps each to
+    extra fields for its row. Rows are appended as they finish, so an
+    interrupted run keeps what it got."""
+    have = {u for u, r in read_rows().items()
+            if r.get("http") and r.get("browser") and "error" not in r["browser"]}
     todo = [u for u in urls if u not in have]
-    print(f"{len(urls)} URLs, {len(have)} done, {len(todo)} to fetch", flush=True)
+    print(f"{len(urls)} URLs, {len(urls) - len(todo)} done, {len(todo)} to fetch", flush=True)
     client = Client(chrome="latest", os=Settings().os, timeout=20, max_body=4 << 20)
     pool = HostPool(max_concurrency=8, per_host=1, interval=1.0)
     # Heuristic judge: the browser's own verdicts aren't used, only its page.
@@ -145,21 +233,41 @@ async def fetch() -> None:
         async with gate:
             h = await http(url)
             b = await browser(url)
+        row = {"url": url, "split": host_split(url), **urls[url], "http": h, "browser": b}
+        with gzip.open(OUT, "at") as f:  # one gzip member per row
+            f.write(json.dumps(row) + "\n")
         done += 1
         if done % 20 == 0:
             print(f"{done}/{len(todo)}", flush=True)
-        return {"url": url, "split": host_split(url), "http": h, "browser": b}
+        return row
 
     try:
         got = await asyncio.gather(*(one(u) for u in todo))
     finally:
         await ladder.aclose()
-    rows = list(have.values()) + got
-    with gzip.open(OUT, "wt") as f:
-        for r in rows:
-            f.write(json.dumps(r) + "\n")
-    print(f"{len(rows)} rows; browser errors: {sum('error' in r['browser'] for r in rows)}, "
-          f"http errors: {sum('error' in r['http'] for r in rows)}")
+    print(f"{len(got)} fetched; browser errors: {sum('error' in r['browser'] for r in got)}, "
+          f"http errors: {sum('error' in r['http'] for r in got)}")
+
+
+async def fetch() -> None:
+    await fetch_urls({u: {} for u in candidates()})
+
+
+async def expand() -> None:
+    """Fetch up to 4 sibling pages of each seed's template."""
+    rows = read_rows()
+    urls: dict[str, dict] = {}
+    for seed, r in rows.items():
+        if r.get("seed") or "error" in r.get("browser", {"error": 1}):
+            continue
+        for url in siblings(seed, r["browser"]["markdown"]):
+            if url not in rows:
+                urls.setdefault(url, {"seed": seed, "template": template_of(url)})
+    print(f"{len(urls)} sibling pages from {len({v['seed'] for v in urls.values()})} seeds")
+    await fetch_urls(urls)
+
+
+
 
 
 # ---- label ------------------------------------------------------------------
@@ -177,24 +285,7 @@ def lines(markdown: str) -> list[str]:
     return out
 
 
-def words(markdown: str) -> list[str]:
-    """The visible words, lowercased, markup and URLs dropped."""
-    return re.findall(r"\w+", _LINK.sub(r" \1 ", markdown).lower())
-
-
-def compare(http_md: str, browser_md: str, n: int = 5) -> tuple[int, int]:
-    """(words of browser text, of those the ones in no 5-word run HTTP has).
-
-    Word runs, not lines: the two views format tables and spacing
-    differently, and counters (points, prices) tick between fetches."""
-    have = set(zip(*(words(http_md)[i:] for i in range(n))))
-    seen = words(browser_md)
-    covered = [False] * len(seen)
-    for i, gram in enumerate(zip(*(seen[i:] for i in range(n)))):
-        if gram in have:
-            for k in range(i, i + n):
-                covered[k] = True
-    return len(seen), covered.count(False)
+compare = coverage  # the library's comparator (rendermemory.py)
 
 
 def auto_label(r: dict) -> tuple[str, str]:
@@ -221,7 +312,7 @@ def auto_label(r: dict) -> tuple[str, str]:
 
 
 def label() -> None:
-    rows = [json.loads(x) for x in gzip.open(OUT, "rt")]
+    rows = list(read_rows().values())
     corrections = {}
     path = DATA / "hydration_corrections.jsonl"
     if path.exists():
@@ -255,7 +346,7 @@ def label() -> None:
 
 
 async def evaluate() -> None:
-    rows = {r["url"]: r for r in map(json.loads, gzip.open(OUT, "rt"))}
+    rows = read_rows()
     labels = [x for x in map(json.loads, (DATA / "hydration_labels.jsonl").open())
               if x["label"] in ("shell", "complete")]
     obs = {}
@@ -328,13 +419,88 @@ async def evaluate() -> None:
                         print(f"    complete refused ({v.page_kind}): {x['url'][:70]}")
 
 
+def crawl() -> None:
+    """Replay each site's pages in fetch order (seed, then its template's
+    siblings) through the ladder's policies, with the labels standing in
+    for the HTTP-vs-browser comparison a check would make. Run `evaluate`
+    first: it fills the decider cache this reads."""
+    import random
+    import tempfile
+
+    rows = read_rows()
+    order = {u: i for i, u in enumerate(rows)}
+    labels = {x["url"]: x for x in map(json.loads, (DATA / "hydration_labels.jsonl").open())
+              if x["label"] in ("shell", "complete")}
+    cache_path = DATA / "hydration_decider.jsonl"
+    cache = {e["key"]: e for e in map(json.loads, cache_path.open())} if cache_path.exists() else {}
+
+    def verdict(url: str) -> Verdict:
+        h = rows[url]["http"]
+        o = Observed(h["status"], h["final_url"], h["html"], h["markdown"], h["content_type"], requested=url)
+        q = heuristic(o)
+        d = cache.get(shown(o))
+        v = q or (Verdict(bool(d["ok"]), d["page_kind"], d["p_content"], "decider") if d else fallback(o))
+        return mark_partial(o, Verdict(v.ok, v.page_kind, v.p_content, v.source, v.reason))
+
+    pages = sorted(labels, key=lambda u: (urlsplit(u).hostname or "", rows[u].get("seed") is not None, order[u]))
+    verdicts = {u: verdict(u) for u in pages}
+    policies = {"judge only": None, "partial flag": None, "memory: suspect": "suspect",
+                "memory: host": "host", "memory: new": "new"}
+    for split in ("dev", "test"):
+        sub = [u for u in pages if labels[u]["split"] == split]
+        n_shell = sum(labels[u]["label"] == "shell" for u in sub)
+        print(f"\n== {split}: {len(sub)} pages ({n_shell} shells), "
+              f"{len({template_key(u) for u in sub})} templates ==")
+        for policy in policies:
+            mem = RenderMemory(Path(tempfile.mkdtemp()), random.Random(0))
+            seen: set[str] = set()
+            t = {k: [0, 0] for k in ("shell_cold", "shell_warm", "complete_cold", "complete_warm")}
+            visits = 0
+            missed = []
+            for u in sub:
+                truth, v = labels[u]["label"], verdicts[u]
+                warm = template_key(u) in seen
+                seen.add(template_key(u))
+                if not v.ok:
+                    browser = v.page_kind in ESCALATE
+                elif policy == "judge only":
+                    browser = False
+                elif policy == "partial flag":
+                    browser = v.partial
+                else:
+                    browser = mem.should_check(u, v.partial, policies[policy])
+                    if browser:
+                        mem.record(u, NEEDS_BROWSER if truth == "shell" else HTTP_OK)
+                visits += browser
+                cell = t[f"{truth}_{'warm' if warm else 'cold'}"]
+                cell[1] += 1
+                cell[0] += browser  # shells: reached the browser; complete: a visit for nothing
+                if truth == "shell" and not browser:
+                    missed.append(("warm " if warm else "cold ") + u[:70])
+            shells = t["shell_cold"][0] + t["shell_warm"][0]
+            extra = t["complete_cold"][0] + t["complete_warm"][0]
+            n_complete = t["complete_cold"][1] + t["complete_warm"][1]
+            print(f"{policy:16} shells to browser {shells}/{n_shell} "
+                  f"(cold {t['shell_cold'][0]}/{t['shell_cold'][1]}, warm {t['shell_warm'][0]}/{t['shell_warm'][1]}); "
+                  f"complete visited {extra}/{n_complete} ({100 * extra / max(n_complete, 1):.0f}%; "
+                  f"cold {t['complete_cold'][0]}/{t['complete_cold'][1]}, warm {t['complete_warm'][0]}/{t['complete_warm'][1]}); "
+                  f"browser visits {visits}/{len(sub)}")
+            if split == "dev" and policy.startswith("memory"):
+                for m in missed:
+                    print("    missed:", m)
+
+
 if __name__ == "__main__":
     step = sys.argv[1] if len(sys.argv) > 1 else ""
     if step == "fetch":
         asyncio.run(fetch())
+    elif step == "expand":
+        asyncio.run(expand())
     elif step == "label":
         label()
     elif step == "evaluate":
         asyncio.run(evaluate())
+    elif step == "crawl":
+        crawl()
     else:
         print(__doc__)

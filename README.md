@@ -229,53 +229,76 @@ third-party HTML).
 
 A response can be real text and still not be the page: the header, a
 legend, a course description, while the scores, standings or listings
-arrive by JavaScript. `eval/hydration.py` measures this on 201 pages
-(the eval's 2xx content and app-shell pages plus 60 pages of sites built as
-JavaScript apps), each fetched over HTTP and, seconds later, in the browser.
-A page is a **shell** when the browser shows the content and HTTP has less
-than half of it (compared by five-word runs, since the two views format
-text differently and counters tick between fetches); **complete** when
-HTTP already has at least three quarters. Of 166 usable pages, 24 are shells.
-The 38 automatic "shell" calls and 14 "unsure" ones were checked by Claude
-against both views (marked `"by": "claude"` in
-`hydration_corrections.jsonl`): 24 shells stood, 10 became complete and 4
-unsure; of the unsure, 10 became complete. Rotating listings
-(Walmart, Glassdoor, Sephora) had their content over HTTP, just
-different items.
+arrive by JavaScript. `eval/hydration.py` measures this on 826 pages: the
+eval's 2xx content and app-shell pages, about 110 pages of sites built as
+JavaScript apps, and up to four sibling pages of each (575 in all, same URL template,
+taken from the seed's links). Each page is fetched over HTTP and, seconds
+later, in the browser. A page is a **shell** when the browser shows the
+content and HTTP has less than half of it (compared by five-word runs,
+since the two views format text differently and counters tick between
+fetches; lines about cookies or consent don't count); **complete** when
+HTTP already has at least three quarters. Of 627 usable pages, 133 are
+shells. The automatic calls were checked by Claude against both views
+(marked `"by": "claude"` in `hydration_corrections.jsonl`); bot checks
+that only HTTP got (Amazon, PyPI, Reddit) are left out, and pages whose
+HTTP text had the article (forum posts, GeeksforGeeks) count as complete.
 
-Hosts are split in two by a hash; the rule was designed on `dev` only.
+Hosts are split in two by a hash; the rules were designed on `dev` only.
 
-| `auto` on the HTTP response | dev (12 shells, 89 complete) | **test**, held out (12 shells, 53 complete) |
+**What the judge sees in one response.** No signal in the HTML separates
+shells from finished pages: app state JSON is as large on fully
+server-rendered pages (Walmart: 1.4 MB), loading placeholders show up on
+both. So the signals don't refuse a page, they flag it **`partial`**:
+≥ 10 loading placeholders, app state data over 20× the visible text, or
+tables shipped inside HTML comments (Sports Reference's standings). The
+model reads the start of the text and can't know a table is missing;
+telling it about the signals made it worse on dev, so it isn't told.
+
+**What a crawl learns.** The ladder keeps a render memory per URL
+template (`rendermemory.py`, after Crawlee's adaptive crawler): when a page
+is checked in the browser too, the two texts are compared the same way and
+the template is recorded as `needs_browser` or `http_ok` in
+`.render-memory/<host>.json`. Later pages of a `needs_browser` template go
+straight to the browser; `http_ok` templates are re-checked on a falling
+sample (50%, 25%, … down to 5%) so a site that changes is noticed.
+`CHROMINT_RENDER_CHECK` picks which new templates are checked:
+
+| Policy, `auto` judge | dev (65 shells, 325 complete) | **test**, held out (68 shells, 169 complete) |
 |---|---|---|
-| Shells escalated by the judge alone | 6/12 | 9/12 |
-| … plus pages flagged `partial` | 11/12 | **10/12** |
-| Complete pages flagged (an unneeded browser visit) | 15/89 | **5/53** |
+| Judge alone (escalates walls and bare shells) | 19/65 shells; 1% of complete pages rendered | 27/68; 1% |
+| `off`: … plus pages flagged `partial`, nothing learned | 49/65; 18% | 39/68; 14% |
+| `suspect` (default): flagged pages teach their template | 52/65; 19% | **39/68; 14%** |
+| `host`: also new templates on new hosts or hosts with JS pages | 60/65; 53% | **66/68; 56%** |
+| `new`: every new template | 64/65; 68% | **67/68; 65%** |
 
-- **Half the dev shells passed as content**, with the model as with the
-  rules: NBA standings, LiveScore, Coursera and Udemy listings had enough
-  server-rendered text to look finished. The model reads the start of the
-  text and can't know that a table is missing. Telling it about the signals
-  below didn't help (one more miss on dev), so it isn't told.
-- **No signal in the HTML separates shells from finished pages.** App
-  state JSON is just as large on fully server-rendered pages (Walmart:
-  1.4 MB), and loading placeholders show up on both. So the signals
-  don't refuse a page. They flag it **`partial`**: ≥ 10 loading
-  placeholders, app state data over 20× the visible text, or tables shipped
-  inside HTML comments (Sports Reference's standings).
-- **Held out, the flag adds one shell in twelve** (Kayak) for a browser
-  visit on 9% of complete pages. Dev looks better (6 → 11) because the rule
-  was designed there. Still missed: Flashscore's scores and Letterboxd's
-  film grid; on dev, Fandango's showtimes.
-- **What a partial page costs is up to the caller.** The flag is in the
-  Document's metadata (`partial: True`, visible to the agent). With
-  `CHROMINT_RENDER_PARTIAL=1` the ladder loads flagged pages in the browser
-  and keeps the browser's version when it has 20% more words. A failed visit
-  keeps the HTTP page. It's off by default. A caller that knows what it
-  needs does better: `FetchLadder.render(url, until=pattern)` waits for the
-  price or table it's after.
+(Pages are replayed per site, seed first, with the labels standing in for
+the check's comparison: `eval/hydration.py crawl`.)
 
-Rebuild it: `eval/hydration.py fetch` → `label` → `evaluate` (the
-model's answers are cached in `eval/data/hydration_decider.jsonl`).
+- **Shells the judge can't see are caught only by checking.** Google
+  Finance's earnings tab, CNBC and Quartz quotes, Letterboxd's film pages,
+  SoundCloud playlists: enough server-rendered text to look finished and no
+  placeholder. Held out, `suspect` misses 29 of 68; `host` misses 2.
+- **The cost is per template, not per page.** The set has about five
+  pages per site, so most checks above are first visits. Over a template's
+  pages, checks fall to 49% of 5 pages, 23% of 20, 11% of 100 and 6% of
+  1,000. A long crawl of a site pays about the 5% re-check floor; a list of
+  one-off URLs on many sites pays a browser visit for almost every page
+  under `host` or `new`.
+- **Reading the app's data from the HTML doesn't help.** An extractor for
+  `__NEXT_DATA__`, Next's flight data, Nuxt's payload and Apollo state
+  turned 1 shell of 133 into complete: on these sites the missing content
+  isn't in the HTML at all; it comes from a later request.
+- **Where the page came from** is in the Document's metadata:
+  `completeness` is `rendered` (the browser's page), `checked` (HTTP,
+  compared with the browser), `remembered` (its template's verdict was
+  used) or `unchecked`; `partial: True` when the HTML looked unfinished.
+  A failed browser visit keeps the HTTP page. A caller that knows what it
+  needs does better still: `FetchLadder.render(url, until=pattern)` waits
+  for the price or table it's after.
+
+Rebuild it: `eval/hydration.py fetch` → `expand` → `label` → `evaluate` →
+`crawl` (the model's answers are cached in
+`eval/data/hydration_decider.jsonl`).
 
 ### Amazon
 
@@ -775,7 +798,8 @@ cp .env.example .env    # then fill it in
 | `CHROMINT_PROXY` | `http://user:pass@host:port`. Used only with `CHROMINT_USE_PROXY=1`. |
 | `CHROMINT_OS` | the HTTP identity's OS (default: the host's). |
 | `JUDGE_MODE` | `auto` (default), `decider` or `heuristic`. |
-| `CHROMINT_RENDER_PARTIAL` | `1` loads pages flagged `partial` in the browser too (see [Pages that need JavaScript](#pages-that-need-javascript-to-finish)). Off by default. |
+| `CHROMINT_RENDER_CHECK` | Which pages HTTP read are also loaded in the browser to learn whether their template needs it: `off`, `suspect` (default: pages flagged `partial`), `host`, `new` (see [Pages that need JavaScript](#pages-that-need-javascript-to-finish)). |
+| `RENDER_MEMORY_DIR` | Where those per-template verdicts are kept. Default `.render-memory`. |
 
 Use a sticky proxy session that lasts at least as long as a saved session
 (30 minutes), so a replay leaves from the IP it was minted on.
@@ -802,7 +826,7 @@ async with ChromintWebReader() as reader:
 | `examples/compare.py "product"` | one product across stores, with budgets |
 | `examples/judge_eval.py` | rules vs decision model on 12 pages, quickly |
 | `eval/evaluate.py` | the full judge eval (see above) |
-| `eval/hydration.py fetch\|label\|evaluate` | HTTP vs browser on 201 pages: does the judge notice a partly rendered page? |
+| `eval/hydration.py fetch\|expand\|label\|evaluate\|crawl` | HTTP vs browser on 826 pages: does the judge notice a partly rendered page, and what does each render-check policy catch and cost? |
 
 For US prices: `CHROMINT_USE_PROXY=1 xvfb-run -a .venv/bin/python examples/value_agent.py "…"`.
 

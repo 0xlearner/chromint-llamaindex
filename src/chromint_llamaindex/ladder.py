@@ -37,6 +37,7 @@ from .config import Settings
 from .content import to_markdown
 from .judge import Judge, Observed, Verdict
 from .pool import HostPool, retrying
+from .rendermemory import NEEDS_BROWSER, RenderMemory, classify
 
 log = logging.getLogger(__name__)
 
@@ -68,6 +69,10 @@ class Fetched:
     tier: str | None  # the rung that got the page; None when nothing did
     verdict: Verdict | None
     attempts: list[Attempt] = field(default_factory=list)
+    #: How we know the page is complete: "checked" (HTTP and browser compared
+    #: on this page), "remembered" (its template was checked before), or
+    #: None (not checked; see `verdict.partial`).
+    completeness: str | None = None
 
     @property
     def ok(self) -> bool:
@@ -117,6 +122,8 @@ class FetchLadder:
         self.pool = pool or HostPool(s.max_concurrency, s.per_host, s.host_interval)
         #: Browser visits left (None: no cap). Callers with a budget set it.
         self.browser_budget: int | None = None
+        #: Which templates need the browser, learned by comparing the views.
+        self.memory = RenderMemory(self.settings.render_memory_dir)
         #: Visits of the budget that only `render` may use: a walled page
         #: escalating to the browser rarely pays off; a readable page
         #: whose price comes by JavaScript usually does.
@@ -144,6 +151,14 @@ class FetchLadder:
         attempts: list[Attempt] = []
         last: Fetched | None = None
         replayed = False
+        known = self.memory.get(url)
+        if known is not None and known.verdict == NEEDS_BROWSER and known.agree >= 2 \
+                and self.memory.rng.random() >= known.recheck():
+            # Its template's content comes by JavaScript: HTTP would only be compared away.
+            browsed = await self._browse(url, host, attempts, None, reserve=self.browser_reserve)
+            if browsed.ok:
+                browsed.completeness = "remembered"
+                return browsed
         if self._fresh_session(host) is not None:
             replayed = True
             last = await self._via_replay(url, host, attempts)
@@ -169,16 +184,30 @@ class FetchLadder:
         return await self._browse(url, host, attempts, last, reserve=self.browser_reserve)
 
     async def _fill(self, url: str, host: str, got: Fetched) -> Fetched:
-        """`got`, or the browser's version of the page when `got` looks only
-        partly rendered (and `render_partial` is on) and the browser shows
-        clearly more text. Never worse than `got`: a failed visit keeps it."""
-        if not (self.settings.render_partial and got.ok and got.verdict.partial):
+        """`got`, or the browser's version of the page when its template
+        needs the browser. Pages are checked (both views compared, the
+        answer remembered for the template) as `render_check` and the render
+        memory say. Never worse than `got`: a failed visit keeps it."""
+        mode = self.settings.render_check
+        if not got.ok or mode == "off":
+            return got
+        if not self.memory.should_check(url, got.verdict.partial, mode):
+            got.completeness = "remembered" if self.memory.get(url) is not None else None
             return got
         rendered = await self._browse(url, host, [], None, reserve=self.browser_reserve)
-        if rendered.ok and len(rendered.markdown.split()) >= 1.2 * len(got.markdown.split()):
+        if not rendered.ok:
+            got.attempts.extend(rendered.attempts)
+            return got
+        verdict = classify(got.markdown, rendered.markdown)
+        if verdict is not None:
+            self.memory.record(url, verdict)
+        richer = len(rendered.markdown.split()) >= 1.2 * len(got.markdown.split())
+        if verdict == NEEDS_BROWSER or (verdict is None and richer):
             rendered.attempts = got.attempts + rendered.attempts
+            rendered.completeness = "checked"
             return rendered
         got.attempts.extend(rendered.attempts)
+        got.completeness = "checked"
         return got
 
     async def render(self, url: str, until: re.Pattern[str] | None = None, wait: float = 10.0) -> Fetched:
