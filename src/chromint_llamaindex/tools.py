@@ -124,7 +124,9 @@ def make_tools(
         sign-in page, not found): don't retry the same URL. render=True also
         loads the page in a real browser and keeps the fuller version: use
         it when a result says parts may be missing and what you need isn't
-        there (it takes 10-20 s more)."""
+        there (it takes 10-20 s more). It adds nothing to a page already
+        "fetched via browser": text drawn as images (logos, crests) isn't
+        in any version of the page."""
         doc = await fetch(url, render)
         note = completeness_note(doc.metadata)
         return render_doc(doc) + (f"\n\n{note}" if note else "")

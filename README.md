@@ -307,7 +307,13 @@ the check's comparison: `eval/hydration.py crawl`.)
   Live: Premier League's table page came back as 140 words over HTTP with
   the note; with `render=True`, 562 words with the table, and the next plain
   read went to the browser on its own. Letterboxd's popular films compared
-  as complete over HTTP and stayed on HTTP.
+  as complete over HTTP and stayed on HTTP. With a real LLM
+  (`examples/read_agent.py`, DeepSeek, empty render memory), asked for
+  Apple's price and market cap on CNBC's quote page, the agent got the
+  HTTP page with the note, called `read_url(url, render=True)` on its own
+  (761 → 943 words, the live quote), and `cnbc.com/quotes/{}` was
+  remembered as needing the browser. Where the HTTP page had the data (BBC's
+  table) it answered from it without rendering.
 
 **When the browser reads the page.** Waiting for the network to go quiet
 isn't enough: 59 of 191 pages never go quiet in 25 s (ads, live data),
