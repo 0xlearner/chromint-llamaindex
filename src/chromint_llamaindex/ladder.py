@@ -35,6 +35,7 @@ from chromint.mint import MintContext, Minter, Replay
 
 from .config import Settings
 from .content import to_markdown
+from .display import VirtualDisplay, chrome_env, headless_user_agent
 from .judge import Judge, Observed, Verdict
 from .pool import HostPool, retrying
 from .rendermemory import NEEDS_BROWSER, RenderMemory, classify
@@ -109,6 +110,7 @@ class FetchLadder:
         self._client: Client | None = None
         self._minter: Minter | None = None
         self._minter_lock = asyncio.Lock()
+        self._display: VirtualDisplay | None = None
         #: One browser context per host, and contexts whose session was
         #: dropped, closed at the host's next visit (under its mint lock,
         #: so never under a tab still open).
@@ -142,6 +144,10 @@ class FetchLadder:
         self._retired.clear()
         if self._minter is not None:
             await self._minter.close()
+            self._minter = None
+        if self._display is not None:
+            self._display.close()
+            self._display = None
         await self.judge.aclose()
 
     # ---- the ladder -------------------------------------------------------
@@ -360,9 +366,20 @@ class FetchLadder:
     async def _get_minter(self) -> Minter:
         async with self._minter_lock:
             if self._minter is None:
-                self._minter = await Minter.launch(
-                    vendors=[], settle=3.0, **browser_proxy(self.settings.browser_proxy)
-                )
+                mode = self.settings.display
+                options: dict[str, Any] = {}
+                if mode == "headless":
+                    options["headless"] = True
+                    ua = await asyncio.to_thread(headless_user_agent)
+                    if ua:
+                        options["extra_args"] = [f"--user-agent={ua}"]
+                if mode == "xvfb" and self._display is None:
+                    self._display = await asyncio.to_thread(VirtualDisplay)
+                with chrome_env(self._display.name if self._display else None):
+                    self._minter = await Minter.launch(
+                        vendors=[], settle=3.0, **options,
+                        **browser_proxy(self.settings.browser_proxy),
+                    )
             return self._minter
 
     async def _context(self, host: str) -> MintContext:

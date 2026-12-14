@@ -798,6 +798,7 @@ cp .env.example .env    # then fill it in
 | `CHROMINT_PROXY` | `http://user:pass@host:port`. Used only with `CHROMINT_USE_PROXY=1`. |
 | `CHROMINT_OS` | the HTTP identity's OS (default: the host's). |
 | `JUDGE_MODE` | `auto` (default), `decider` or `heuristic`. |
+| `CHROMINT_DISPLAY` | Where Chrome's window goes: `xvfb` (a virtual screen of its own, started and stopped with the ladder; the default on Linux with Xvfb installed), `headless` (no window; the User-Agent is set to the windowed Chrome's), `screen` (your display). |
 | `CHROMINT_RENDER_CHECK` | Which pages HTTP read are also loaded in the browser to learn whether their template needs it: `off`, `suspect` (default: pages flagged `partial`), `host`, `new` (see [Pages that need JavaScript](#pages-that-need-javascript-to-finish)). |
 | `RENDER_MEMORY_DIR` | Where those per-template verdicts are kept. Default `.render-memory`. |
 

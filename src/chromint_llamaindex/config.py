@@ -39,6 +39,10 @@ class Settings:
     #: In all but "off", templates known to need the
     #: browser go there, and known-good ones are re-checked on a sample.
     render_check: str = field(default_factory=lambda: _render_check())
+    #: Where Chrome's window goes: "xvfb" (a virtual screen; the default
+    #: on Linux with Xvfb installed), "headless" (no window), "screen" (the
+    #: user's display). Env CHROMINT_DISPLAY.
+    display: str = field(default_factory=lambda: _display())
     render_memory_dir: Path = field(
         default_factory=lambda: Path(_env("RENDER_MEMORY_DIR", ".render-memory"))
     )
@@ -75,6 +79,13 @@ def _render_check() -> str:
     if value in ("off", "suspect", "host", "new"):
         return value
     return "suspect"
+
+
+def _display() -> str:
+    from .display import MODES, default_mode
+
+    value = (_env("CHROMINT_DISPLAY", "") or "").lower()
+    return value if value in MODES else default_mode()
 
 
 def _host_os() -> str:
