@@ -164,8 +164,8 @@ class FakeMinter:
     def __init__(self):
         self.contexts = []
 
-    async def new_context(self):
-        self.contexts.append(FakeContext(len(self.contexts)))
+    async def new_context(self, site=None):
+        self.contexts.append(FakeContext(site))
         return self.contexts[-1]
 
 
@@ -188,6 +188,8 @@ async def test_a_context_per_site_fresh_after_a_dropped_session(tmp_path):
     await visit("a.test")
     assert first_a.closed and len(ladder._minter.contexts) == 3
     assert not b.closed and ladder._minter.contexts[2].opened == 1
+    # Each context shows its host's own persona, the fresh one included.
+    assert [c.host for c in ladder._minter.contexts] == ["a.test", "b.test", "a.test"]
     await ladder.judge.aclose()
 
 async def test_browser_reserve_kept_for_render(tmp_path):

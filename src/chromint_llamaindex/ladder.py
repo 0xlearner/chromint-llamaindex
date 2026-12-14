@@ -379,7 +379,8 @@ class FetchLadder:
                     self._display = await asyncio.to_thread(VirtualDisplay)
                 with chrome_env(self._display.name if self._display else None):
                     self._minter = await Minter.launch(
-                        vendors=[], settle=3.0, **options,
+                        vendors=[], settle=3.0, persona_dir=str(self.settings.persona_dir),
+                        **options,
                         **browser_proxy(self.settings.browser_proxy),
                     )
             return self._minter
@@ -390,7 +391,8 @@ class FetchLadder:
             await retired.close()
         if host not in self._contexts:
             minter = await self._get_minter()
-            self._contexts[host] = await minter.new_context()  # the browser's proxy
+            # The browser's proxy; the host's own persona, kept across restarts.
+            self._contexts[host] = await minter.new_context(site=host)
         return self._contexts[host]
 
     def _replay(self, host: str) -> Replay:

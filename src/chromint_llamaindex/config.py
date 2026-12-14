@@ -72,6 +72,10 @@ class Settings:
     #: A saved session older than this (s) is minted again.
     session_max_age: float = 30 * 60
     sessions_dir: Path = field(default_factory=lambda: Path(_env("SESSIONS_DIR", ".sessions")))
+    #: Each host's GPU persona (WebGL vendor/renderer, canvas/audio noise
+    #: seed), so a host that sees the same cookies after a restart also sees
+    #: the same graphics hardware. Env PERSONA_DIR.
+    persona_dir: Path = field(default_factory=lambda: Path(_env("PERSONA_DIR", ".personas")))
 
 
 def _render_check() -> str:

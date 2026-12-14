@@ -825,6 +825,7 @@ cp .env.example .env    # then fill it in
 | `CHROMINT_DISPLAY` | Where Chrome's window goes: `xvfb` (a virtual screen of its own, started and stopped with the ladder; the default on Linux with Xvfb installed), `headless` (no window; the User-Agent is set to the windowed Chrome's), `screen` (your display). |
 | `CHROMINT_RENDER_CHECK` | Which pages HTTP read are also loaded in the browser to learn whether their template needs it: `off`, `suspect` (default: pages flagged `partial`), `host`, `new` (see [Pages that need JavaScript](#pages-that-need-javascript-to-finish)). |
 | `RENDER_MEMORY_DIR` | Where those per-template verdicts are kept. Default `.render-memory`. |
+| `PERSONA_DIR` | Each host's GPU persona (WebGL vendor and renderer, canvas/audio noise seed): drawn the first time the browser opens the host, shown to it every time after, restarts included. Default `.personas`. |
 
 Use a sticky proxy session that lasts at least as long as a saved session
 (30 minutes), so a replay leaves from the IP it was minted on.
