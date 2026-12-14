@@ -295,6 +295,19 @@ the check's comparison: `eval/hydration.py crawl`.)
   A failed browser visit keeps the HTTP page. A caller that knows what it
   needs does better still: `FetchLadder.render(url, until=pattern)` waits
   for the price or table it's after.
+- **One-off URLs: the caller decides.** Memory can't help a URL whose
+  template hasn't been seen, and rendering every such page costs a browser
+  visit each. So an unchecked page says so instead: `read_url` ends its
+  result with a note that parts filled in by JavaScript may be missing
+  (stronger when the page looked `partial`), and the agent can call
+  `read_url(url, render=True)` when what it needs isn't there. The reader
+  takes the same flag (`aload_data(urls, render=True)`): the page is
+  rendered too, the fuller view kept, and the comparison remembered for
+  its template, so the next page of it is read right without asking.
+  Live: Premier League's table page came back as 140 words over HTTP with
+  the note; with `render=True`, 562 words with the table, and the next plain
+  read went to the browser on its own. Letterboxd's popular films compared
+  as complete over HTTP and stayed on HTTP.
 
 **When the browser reads the page.** Waiting for the network to go quiet
 isn't enough: 59 of 191 pages never go quiet in 25 s (ads, live data),

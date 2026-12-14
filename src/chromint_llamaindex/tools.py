@@ -23,6 +23,27 @@ from .sites import amazon
 
 #: Characters of a page handed to the LLM per read.
 MAX_CHARS = 8_000
+#: Pages read over HTTP that nothing has compared with a browser, the
+#: page's or its template's, may lack what JavaScript fills in later.
+UNCHECKED = ("[Read without a browser and not checked against one: parts a page fills in "
+             "with JavaScript (tables, scores, prices, listings) may be missing. If what you "
+             "need isn't here, call read_url(url, render=True).]")
+PARTIAL = ("[Read without a browser, and the page looks partly rendered: parts it fills in "
+           "with JavaScript are probably missing. If what you need isn't here, call "
+           "read_url(url, render=True).]")
+
+
+def completeness_note(metadata: dict) -> str | None:
+    """What the agent should know about how complete a page it read is."""
+    if metadata.get("blocked") or metadata.get("fetched_via") not in ("http", "replay"):
+        return None
+    if metadata.get("parser"):  # a site parser or recipe reads the data itself
+        return None
+    if metadata.get("partial"):
+        return PARTIAL
+    if metadata.get("completeness") == "unchecked":
+        return UNCHECKED
+    return None
 _LINK = re.compile(r"\]\((https?://[^)\s]{100,})\)")
 
 
@@ -76,12 +97,12 @@ def make_tools(
 ) -> list[FunctionTool]:
     log = log if log is not None else ToolLog()
 
-    async def fetch(url: str) -> Document:
-        doc = (await reader.aload_data(url))[0]
+    async def fetch(url: str, render: bool = False) -> Document:
+        doc = (await (reader.aload_data(url, render=True) if render else reader.aload_data(url)))[0]
         log.docs.append(doc)
         return doc
 
-    def render(doc: Document, max_chars: int = MAX_CHARS) -> str:
+    def render_doc(doc: Document, max_chars: int = MAX_CHARS) -> str:
         m = doc.metadata
         head = f"[{m['url']} | fetched via {m['fetched_via']} | {m.get('seconds', '?')}s]"
         text = shorten_links(doc.text)
@@ -94,14 +115,19 @@ def make_tools(
         snippet), and a table of store prices and ratings when the results
         include shop pages. Use it to find where a product is sold and for
         how much, and to find review articles."""
-        return render(await fetch(f"https://search.brave.com/search?q={quote_plus(query)}"), 12_000)
+        return render_doc(await fetch(f"https://search.brave.com/search?q={quote_plus(query)}"), 12_000)
 
-    async def read_url(url: str) -> str:
+    async def read_url(url: str, render: bool = False) -> str:
         """Read a web page (a store, a review article, any page) as markdown.
         Pages behind anti-bot walls are fetched with a real browser when
         needed. If the page can't be read, the result says why (bot check,
-        sign-in page, not found): don't retry the same URL."""
-        return render(await fetch(url))
+        sign-in page, not found): don't retry the same URL. render=True also
+        loads the page in a real browser and keeps the fuller version: use
+        it when a result says parts may be missing and what you need isn't
+        there (it takes 10-20 s more)."""
+        doc = await fetch(url, render)
+        note = completeness_note(doc.metadata)
+        return render_doc(doc) + (f"\n\n{note}" if note else "")
 
     async def amazon_product(url_or_asin: str) -> str:
         """Amazon.com product facts for an ASIN or amazon.com product URL:
@@ -115,7 +141,7 @@ def make_tools(
             return (f"{url_or_asin!r} is not an ASIN or an amazon.com URL. Find the product's "
                     "Amazon page first (web_search \"<product> amazon\", or compare_product's "
                     "Amazon row) and pass its ASIN or URL.")
-        return render(await fetch(url or url_or_asin.strip()))
+        return render_doc(await fetch(url or url_or_asin.strip()))
 
     async def compare_product(product: str, color: str = "", size: str = "", capacity: str = "") -> str:
         """Compare one product across stores: finds stores with Brave, reads
@@ -136,7 +162,7 @@ def make_tools(
                                  "seconds": round(result.used.get("seconds", 0), 1), **result.metadata()},
                        excluded_llm_metadata_keys=HIDDEN_KEYS)
         log.docs.append(doc)
-        return render(doc, 12_000)
+        return render_doc(doc, 12_000)
 
     return [
         FunctionTool.from_defaults(async_fn=compare_product),

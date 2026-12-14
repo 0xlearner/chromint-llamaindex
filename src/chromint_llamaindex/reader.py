@@ -142,7 +142,11 @@ class ChromintWebReader(BaseReader):
             self._ladder = FetchLadder(self.settings)
         return self._ladder
 
-    async def aload_data(self, urls: str | list[str]) -> list[Document]:  # type: ignore[override]
+    async def aload_data(self, urls: str | list[str], render: bool = False) -> list[Document]:  # type: ignore[override]
+        """With `render`, every page is also rendered in the browser and the
+        fuller of the two views kept (and the comparison remembered for its
+        URL template): for pages you know or suspect are filled in by
+        JavaScript."""
         urls = [urls] if isinstance(urls, str) else list(dict.fromkeys(urls))
         ladder = self.ladder()
 
@@ -152,7 +156,7 @@ class ChromintWebReader(BaseReader):
             if brave.is_search_url(url):  # its data API: no browser needed
                 async with ladder.pool.slot("search.brave.com"):
                     return await self._brave_document(url)
-            return to_document(await ladder.fetch(url))
+            return to_document(await ladder.fetch(url, check=render))
 
         docs = await asyncio.gather(*(one(u) for u in urls))
         return [d for d in docs if self.include_blocked or not d.metadata["blocked"]]
@@ -194,7 +198,7 @@ class ChromintWebReader(BaseReader):
             metadata["fetched_via"] = "blocked"
         return _document(url, text, metadata)
 
-    def load_data(self, urls: str | list[str]) -> list[Document]:  # type: ignore[override]
+    def load_data(self, urls: str | list[str], render: bool = False) -> list[Document]:  # type: ignore[override]
         try:
             asyncio.get_running_loop()
         except RuntimeError:
@@ -204,7 +208,7 @@ class ChromintWebReader(BaseReader):
 
         async def run() -> list[Document]:
             async with ChromintWebReader(self.settings, include_blocked=self.include_blocked) as reader:
-                return await reader.aload_data(urls)
+                return await reader.aload_data(urls, render=render)
 
         return asyncio.run(run())
 

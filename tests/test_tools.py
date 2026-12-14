@@ -1,6 +1,6 @@
 from llama_index.core.schema import Document
 
-from chromint_llamaindex.tools import ToolLog, make_tools, shorten_links
+from chromint_llamaindex.tools import PARTIAL, UNCHECKED, ToolLog, completeness_note, make_tools, shorten_links
 
 
 def test_shorten_links():
@@ -13,10 +13,12 @@ class FakeReader:
     def __init__(self):
         self.urls = []
 
-    async def aload_data(self, url):
-        self.urls.append(url)
+    async def aload_data(self, url, render=False):
+        self.urls.append((url, True) if render else url)
+        via, completeness = ("browser", "checked") if render else ("http", "unchecked")
         return [Document(id_=url, text="x" * 20_000,
-                         metadata={"url": url, "fetched_via": "http", "seconds": 1.0})]
+                         metadata={"url": url, "fetched_via": via, "seconds": 1.0,
+                                   "completeness": completeness})]
 
 
 async def test_tools_route_and_cap():
@@ -30,8 +32,21 @@ async def test_tools_route_and_cap():
     assert "not an ASIN" in named.content and len(reader.urls) == 1  # nothing fetched
     await tools["web_search"].acall(query="sony wh-1000xm5 price")
     assert reader.urls[-1] == "https://search.brave.com/search?q=sony+wh-1000xm5+price"
-    await tools["read_url"].acall(url="https://example.com/a")
-    assert len(log.docs) == 3
+    out = await tools["read_url"].acall(url="https://example.com/a")
+    assert len(log.docs) == 3 and out.content.endswith(UNCHECKED)
+    out = await tools["read_url"].acall(url="https://example.com/a", render=True)
+    assert reader.urls[-1] == ("https://example.com/a", True) and "render=True" not in out.content
+
+
+def test_completeness_note():
+    page = {"fetched_via": "http", "blocked": False}
+    assert completeness_note({**page, "completeness": "unchecked"}) == UNCHECKED
+    assert completeness_note({**page, "completeness": "unchecked", "partial": True}) == PARTIAL
+    assert completeness_note({**page, "completeness": "checked"}) is None
+    assert completeness_note({**page, "completeness": "remembered"}) is None
+    assert completeness_note({**page, "completeness": "unchecked", "parser": "recipe:shop.test"}) is None
+    assert completeness_note({"fetched_via": "browser", "completeness": "rendered"}) is None
+    assert completeness_note({"fetched_via": "blocked", "blocked": True}) is None
 
 
 def test_scenarios_build_agents_on_the_same_tools():

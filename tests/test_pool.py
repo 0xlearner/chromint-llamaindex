@@ -274,4 +274,8 @@ async def test_render_checks_learn_per_template(tmp_path):
     settings.render_check = "off"
     plain = http("https://s.test/league/three", False)
     assert (await ladder._fill("https://s.test/league/three", "s.test", plain)) is plain and len(browsed) == 2
+    # a caller that suspects something is missing forces the check, and it's learned
+    f = await ladder._fill("https://s.test/cup/final", "s.test", http("https://s.test/cup/final", False), True)
+    assert f.tier == "browser" and f.completeness == "checked" and len(browsed) == 3
+    assert ladder.memory.get("https://s.test/cup/semi") is not None
     await ladder.judge.aclose()

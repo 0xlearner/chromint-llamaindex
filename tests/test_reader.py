@@ -45,9 +45,11 @@ def test_product_facts_from_json_ld():
 
 class FakeLadder:
     def __init__(self, results):
-        self.results = results
+        self.results, self.checked = results, []
 
-    async def fetch(self, url):
+    async def fetch(self, url, check=False):
+        if check:
+            self.checked.append(url)
         return self.results[url]
 
     async def aclose(self):
@@ -85,3 +87,6 @@ async def test_reader_documents():
 
     reader = ChromintWebReader(ladder=ladder, include_blocked=False)
     assert [d.id_ for d in await reader.aload_data([ok_url, wall_url])] == [ok_url]
+    assert ladder.checked == []
+    await reader.aload_data(ok_url, render=True)
+    assert ladder.checked == [ok_url]

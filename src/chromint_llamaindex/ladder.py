@@ -152,7 +152,11 @@ class FetchLadder:
 
     # ---- the ladder -------------------------------------------------------
 
-    async def fetch(self, url: str) -> Fetched:
+    async def fetch(self, url: str, check: bool = False) -> Fetched:
+        """`url` by the cheapest rung that reads it. With `check`, a page read
+        over HTTP is also rendered and the two compared, whatever the render
+        memory says (the caller suspects something is missing); the verdict
+        is remembered for the page's template like any other check."""
         host = urlsplit(url).hostname or ""
         attempts: list[Attempt] = []
         last: Fetched | None = None
@@ -169,7 +173,7 @@ class FetchLadder:
             replayed = True
             last = await self._via_replay(url, host, attempts)
             if last is not None and (last.ok or not last.verdict.escalate):
-                return await self._fill(url, host, last)
+                return await self._fill(url, host, last, check)
             # Walled with the session: it may be the session itself that's
             # flagged, so drop it and try without one before a browser.
             self._drop_session(host)
@@ -179,25 +183,25 @@ class FetchLadder:
             return self._unreached(url, last, attempts)
         last = got or last
         if last is not None and (last.ok or not last.verdict.escalate):
-            return await self._fill(url, host, last)
+            return await self._fill(url, host, last, check)
         # One mint per host at a time: URLs of a site that all need the
         # browser wait for the first mint, then replay its session.
         async with self._mint_locks.setdefault(host, asyncio.Lock()):
             if not replayed and self._fresh_session(host) is not None:
                 got = await self._via_replay(url, host, attempts)
                 if got is not None and (got.ok or not got.verdict.escalate):
-                    return await self._fill(url, host, got)
+                    return await self._fill(url, host, got, check)
         return await self._browse(url, host, attempts, last, reserve=self.browser_reserve)
 
-    async def _fill(self, url: str, host: str, got: Fetched) -> Fetched:
+    async def _fill(self, url: str, host: str, got: Fetched, force: bool = False) -> Fetched:
         """`got`, or the browser's version of the page when its template
         needs the browser. Pages are checked (both views compared, the
         answer remembered for the template) as `render_check` and the render
         memory say. Never worse than `got`: a failed visit keeps it."""
         mode = self.settings.render_check
-        if not got.ok or mode == "off":
+        if not got.ok or (mode == "off" and not force):
             return got
-        if not self.memory.should_check(url, got.verdict.partial, mode):
+        if not force and not self.memory.should_check(url, got.verdict.partial, mode):
             got.completeness = "remembered" if self.memory.get(url) is not None else None
             return got
         rendered = await self._browse(url, host, [], None, reserve=self.browser_reserve)
